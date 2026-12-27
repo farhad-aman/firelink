@@ -47,6 +47,20 @@ def render_hint(pairs, theme_data, width: int = 200) -> str:
     )
 
 
+def css_variables(chosen) -> dict[str, str]:
+    return {
+        "firelink-accent": chosen.accent,
+        "firelink-danger": chosen.danger,
+        "firelink-ok": chosen.ok,
+        "firelink-warn": chosen.warn,
+        "firelink-dim": chosen.dim,
+        "firelink-text": "#d7dae0" if not chosen.mono else "#ffffff",
+        "firelink-surface": "#15171c" if not chosen.mono else "#000000",
+        "firelink-quiet": "#232833" if not chosen.mono else "#222222",
+        "firelink-veil": "rgba(8,10,14,0.65)",
+    }
+
+
 CSS = """
 Screen { layout: vertical; }
 StatusBar { height: 1; dock: top; padding: 0 1; }
@@ -59,14 +73,14 @@ StatusBar { height: 1; dock: top; padding: 0 1; }
 #search-input { dock: bottom; height: 3; margin: 0 1; }
 
 AddUrlModal, SpeedLimitModal, ConfirmModal, DeleteModal, PickerScreen, DuplicateModal,
-SettingsMenuScreen, FormScreen, ProxyScreen, HeadersScreen, CategoriesScreen,
-PlaylistScreen, MatchScreen {
+SettingsMenuScreen, FormScreen, ProxyScreen, HeadersScreen, ScheduleScreen, CategoriesScreen,
+DomainsScreen, PlaylistScreen, MatchScreen, YouTubeOptionsScreen, HelpModal, DetailModal {
     align: center middle;
     background: $firelink-veil;
 }
 
 #add-box, #limit-box, #confirm-box, #delete-box, #picker-box, #duplicate-box,
-#settings-box, #playlist-box, #match-box {
+#settings-box, #playlist-box, #match-box, #yt-box, #help-box, #detail-box {
     width: 72;
     height: auto;
     max-height: 80%;
@@ -76,18 +90,25 @@ PlaylistScreen, MatchScreen {
 }
 
 #add-box Label, #limit-box Label, #confirm-box Label, #delete-box Label,
-#duplicate-head, #picker-head, #settings-head, #playlist-head, #match-head {
+#duplicate-head, #picker-head, #settings-head, #playlist-head, #match-head, #yt-head,
+#help-head, #detail-head {
     text-style: bold; color: $firelink-accent;
 }
 
-#add-hint, #limit-hint, #delete-hint, #duplicate-hint, #confirm-hint, #match-hint {
+#add-hint, #limit-hint, #delete-hint, #duplicate-hint, #confirm-hint, #match-hint, #yt-hint,
+#help-hint, #detail-hint {
     height: 1; padding-top: 1; text-style: dim;
 }
 
 #duplicate-detail, #picker-list, #picker-error, #settings-list, #settings-error,
-#playlist-detail, #match-list {
+#playlist-detail, #match-list, #yt-list, #yt-probe, #help-body, #detail-body {
     height: auto;
     color: $firelink-text;
+}
+
+#help-scroll, #detail-scroll, #match-scroll {
+    height: auto;
+    max-height: 24;
 }
 
 Button {
@@ -134,6 +155,7 @@ HINT_KEYS = (
     ("/", "search"),
     ("S R", "sort"),
     ("tab", "done"),
+    ("?", "help"),
     ("q", "quit"),
 )
 DONE_KEYS = (
@@ -146,6 +168,7 @@ DONE_KEYS = (
     ("/", "search"),
     ("S R", "sort"),
     ("tab", "active"),
+    ("?", "help"),
     ("q", "quit"),
 )
 HINT = "  ".join(f"{k} {v}" for k, v in HINT_KEYS)

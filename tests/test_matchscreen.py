@@ -103,3 +103,18 @@ async def test_the_header_says_how_many_matched_without_asking():
     async with app.run_test() as pilot:
         await pilot.pause()
         assert "171" in str(screen.query_one("#match-head", Static).render())
+
+
+async def test_brackets_in_track_titles_do_not_crash():
+    match = Match(
+        track=Track(title="Song [Official Video", artists=("Artist [X]",), duration=200),
+        choices=[
+            Scored(
+                candidate=Candidate(url="https://y.test/1", title="Song [Remix", uploader="Ch [1", duration=200),
+                points=50,
+                confident=False,
+            )
+        ],
+    )
+    result = await press(MatchScreen([match], confident_count=0), ["enter"])
+    assert len(result) == 1

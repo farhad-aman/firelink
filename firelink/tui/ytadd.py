@@ -1,7 +1,17 @@
 import asyncio
 from pathlib import Path
 
-from .. import duplicates, formats, history, playlist, routing, ytdlp, ytjob, ytrun
+from .. import (
+    duplicates,
+    formats,
+    history,
+    playlist,
+    routing,
+    youtube,
+    ytdlp,
+    ytjob,
+    ytrun,
+)
 from ..config import STATE_DIR, Config
 from ..format import human_bytes
 from .modals import ConfirmModal, DuplicateModal
@@ -35,6 +45,8 @@ class YouTubeAdder:
         spawn=None,
         titles: dict[str, str] | None = None,
         shared: bool = False,
+        can_burn: bool | None = None,
+        progress=None,
     ):
         self.host = host
         self.cfg = cfg
@@ -45,15 +57,22 @@ class YouTubeAdder:
         self.titles = dict(titles or {})
         self._choices = None
         self._where = None
+        self._remaining_urls: list[str] = []
+        self._remaining_collections: list[str] = []
         self.proxy = proxy
         self.state = state or STATE_DIR
         self.queued: list[dict] = []
         self.skipped: list[dict] = []
         self.cancelled = False
         self.failed = ""
-        self.can_burn = ytjob.burn_in_available()
+        self.can_burn = ytjob.burn_in_available() if can_burn is None else can_burn
         self._spawn = spawn
+        self._progress = progress
         self._finished = None
+
+    def _report(self, message: str) -> None:
+        if self._progress is not None:
+            self._progress(message)
 
     def start(self, finished=None) -> None:
         self._finished = finished
@@ -77,7 +96,9 @@ class YouTubeAdder:
             if playlist.classify(url) in (playlist.COLLECTION, playlist.UNKNOWN)
         ]
         if collections and not self.shared:
-            self.urls = [url for url in self.urls if url not in collections]
+            self._remaining_urls = [url for url in self.urls if url not in collections]
+            self._remaining_collections = collections[1:]
+            self.urls = []
             self.host.run_worker(self._open_collection(collections[0]), exclusive=False)
             return
         self._ask_options(0)
@@ -91,21 +112,24 @@ class YouTubeAdder:
         Also where an address yt-dlp would not classify gets settled: a post
         that turns out to hold one item was never a collection.
         """
+        self._report("fetching playlist…")
         try:
             listing = await asyncio.to_thread(
                 playlist.expand,
                 url,
                 self._proxy_for(url),
-                self.cfg.cookies_from,
+                youtube.cookies_for(url, self.cfg.cookies_from),
                 0,
                 # The same patience as a single video's probe: a channel of
                 # thousands is one request, but a slow one.
                 self.cfg.probe_timeout,
             )
         except playlist.ListingFailed as exc:
+            self._report("")
             self.failed = f"{url}: {exc}"
             self._done()
             return
+        self._report("")
         entries = listing.entries
         if len(entries) == 1:
             self.urls = [entries[0].url]
@@ -141,6 +165,22 @@ class YouTubeAdder:
         return self.cfg.proxy if routing.through_proxy(url, self.cfg, self.proxy) else ""
 
     def _done(self) -> None:
+        if not self.failed and not self.cancelled:
+            if self._remaining_collections:
+                next_col = self._remaining_collections.pop(0)
+                self.shared = False
+                self._choices = None
+                self._where = None
+                self.host.run_worker(self._open_collection(next_col), exclusive=False)
+                return
+            if self._remaining_urls:
+                self.urls = self._remaining_urls
+                self._remaining_urls = []
+                self.shared = False
+                self._choices = None
+                self._where = None
+                self._ask_options(0)
+                return
         if self._finished is not None:
             self._finished(self)
 
@@ -160,7 +200,7 @@ class YouTubeAdder:
             self._choices = choices
             self._ask_where(index, choices)
 
-        screen = YouTubeOptionsScreen(self._label(url), can_burn=self.can_burn)
+        screen = YouTubeOptionsScreen(self._label(url), can_burn=self.can_burn, probing=True)
         self.host.push_screen(screen, chosen)
         self.host.run_worker(self._probe_into(screen, url), exclusive=False)
 
@@ -170,15 +210,22 @@ class YouTubeAdder:
         Runs beside the screen rather than before it: asking takes eight to
         twelve seconds, which is too long to hold it shut.
         """
-        offer = await asyncio.to_thread(
-            formats.probe,
-            url,
-            self._proxy_for(url),
-            self.cfg.cookies_from,
-            self.cfg.probe_timeout,
-        )
-        if offer is not None:
-            screen.apply_offer(offer)
+        try:
+            offer = await asyncio.to_thread(
+                formats.probe,
+                url,
+                self._proxy_for(url),
+                youtube.cookies_for(url, self.cfg.cookies_from),
+                self.cfg.probe_timeout,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._report(f"format probe skipped: {exc}")
+            return
+        else:
+            if offer is not None:
+                screen.apply_offer(offer)
+        finally:
+            screen.mark_probe_done()
 
     def _label(self, url: str) -> str:
         return self.titles.get(url) or label_for(url)
@@ -190,10 +237,20 @@ class YouTubeAdder:
         video in turn would hold a long playlist at the starting line for
         minutes before anything downloaded.
         """
-        url = self.urls[index]
-        job = self._job_for(url, self._where)
-        job["title"] = self.titles.get(url, "")
-        self._queue(index, job)
+        cap = self.cfg.general.max_concurrent if self.shared else 0
+        full = False
+        for i in range(index, len(self.urls)):
+            url = self.urls[i]
+            job = self._job_for(url, self._where)
+            job["title"] = self.titles.get(url, "")
+            if full:
+                ytjob.save(self.state / "yt", job)
+            else:
+                started = self._spawn(job, self.state, cap)
+                if cap and started is False:
+                    full = True
+            self.queued.append(job)
+        self._done()
 
     def _job_for(self, url: str, where):
         return ytjob.new_job(
@@ -201,7 +258,7 @@ class YouTubeAdder:
             Path(where or routing.video_destination(self.cfg)),
             self._choices,
             self.cfg.proxy if routing.through_proxy(url, self.cfg, self.proxy) else "",
-            self.cfg.cookies_from,
+            youtube.cookies_for(url, self.cfg.cookies_from),
         )
 
     def _ask_where(self, index: int, choices) -> None:
@@ -220,7 +277,7 @@ class YouTubeAdder:
                 Path(where or default_dir),
                 choices,
                 self.cfg.proxy if routing.through_proxy(url, self.cfg, self.proxy) else "",
-                self.cfg.cookies_from,
+                youtube.cookies_for(url, self.cfg.cookies_from),
             )
             if self.shared:
                 job["title"] = self.titles.get(url, "")
@@ -248,15 +305,19 @@ class YouTubeAdder:
         Matching is on the destination alone: the same video at another
         resolution shares a URL but is not the download already on disk.
         """
+        self._report("probing video info…")
         try:
             title, filename, total = await asyncio.to_thread(
                 ytrun.probe, job, self.cfg.probe_timeout
             )
         except ytrun.ProbeFailed as exc:
+            self._report("")
             self._ask_blind(index, job, str(exc))
             return
+        self._report("")
         job["title"] = title
         job["total"] = total
+        job["probed"] = True
         target = Path(filename) if filename else None
         collision = duplicates.detect_target(target) if target else None
         if collision is None:

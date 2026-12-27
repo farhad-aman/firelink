@@ -7,9 +7,10 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 
 from .. import config as config_module
-from .. import schedule, settings, theme as theme_module, tomlio
-from ..format import pad
+from .. import schedule, settings, tomlio
+from .. import theme as theme_module
 from ..config import Config
+from ..format import pad
 
 HINT = "↑↓ field   ←→ change   ⏎ edit   ^S save   esc cancel"
 MENU_HINT = "↑↓ move   ⏎ open   esc close"
@@ -69,13 +70,18 @@ class FormScreen(IconMixin, ModalScreen[dict]):
     def input_value(self, value: str) -> None:
         self.query_one("#settings-input", Input).value = value
 
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        if self.editing:
+            return action in ("cancel", "save")
+        return True
+
     def compose(self) -> ComposeResult:
         with Vertical(id="settings-box"):
-            yield Static(f"  {self._g('⚙')}  {self.title_text}", id="settings-head")
-            yield Static("", id="settings-list")
+            yield Static(f"  {self._g('⚙')}  {self.title_text}", id="settings-head", markup=False)
+            yield Static("", id="settings-list", markup=False)
             yield Input("", id="settings-input")
-            yield Static("", id="settings-error")
-            yield Static(HINT, id="settings-hint")
+            yield Static("", id="settings-error", markup=False)
+            yield Static(HINT, id="settings-hint", markup=False)
 
     def on_mount(self) -> None:
         self.query_one("#settings-input", Input).display = False
@@ -88,7 +94,11 @@ class FormScreen(IconMixin, ModalScreen[dict]):
         rows = []
         for index, entry in enumerate(self.fields):
             marker = "▌" if index == self.field else " "
-            shown = settings.render(self.values[entry.path])
+            raw_val = self.values[entry.path]
+            if entry.path == ("spotify", "client_secret") and raw_val:
+                shown = "••••"
+            else:
+                shown = settings.render(raw_val)
             wrap = f"‹ {shown} ›" if entry.kind in CYCLED else shown
             rows.append(f"{marker} {pad(entry.label, 24)} {wrap}")
         self.body = "\n".join(rows)
@@ -145,6 +155,7 @@ class FormScreen(IconMixin, ModalScreen[dict]):
         if not self.editing:
             self.editing = True
             box = self.query_one("#settings-input", Input)
+            box.password = entry.path == ("spotify", "client_secret")
             box.display = True
             box.value = settings.render(self.values[entry.path])
             box.focus()
@@ -164,6 +175,7 @@ class FormScreen(IconMixin, ModalScreen[dict]):
         self.editing = False
         self.error = ""
         box = self.query_one("#settings-input", Input)
+        box.password = False
         box.display = False
         self.set_focus(None)
         self._repaint()
@@ -195,7 +207,7 @@ SECTIONS = (
     ("Spotify", settings.SPOTIFY),
     ("Hooks", settings.HOOKS),
 )
-LIST_ROWS = ("Proxy", "Headers", "Schedule", "Categories")
+LIST_ROWS = ("Proxy", "Headers", "Schedule", "Categories", "Domains")
 SECTION_ICONS = {
     "General": "⚙️",
     "Limits": "🚦",
@@ -206,6 +218,7 @@ SECTION_ICONS = {
     "Headers": "🏷️",
     "Schedule": "⏰",
     "Categories": "🗂️",
+    "Domains": "🔗",
 }
 
 
@@ -232,9 +245,9 @@ class SettingsMenuScreen(IconMixin, ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="settings-box"):
-            yield Static(f"  {self._g('⚙')}  Settings", id="settings-head")
-            yield Static("", id="settings-list")
-            yield Static(MENU_HINT, id="settings-hint")
+            yield Static(f"  {self._g('⚙')}  Settings", id="settings-head", markup=False)
+            yield Static("", id="settings-list", markup=False)
+            yield Static(MENU_HINT, id="settings-hint", markup=False)
 
     def on_mount(self) -> None:
         try:
@@ -294,6 +307,8 @@ class SettingsMenuScreen(IconMixin, ModalScreen[None]):
             self.app.push_screen(ScheduleScreen(self.cfg), self._saved)
         if name == "Categories":
             self.app.push_screen(CategoriesScreen(self.cfg), self._saved)
+        if name == "Domains":
+            self.app.push_screen(DomainsScreen(self.cfg), self._saved)
 
     def _saved(self, changes: dict | None) -> None:
         if changes:
@@ -387,13 +402,18 @@ class ListEditScreen(IconMixin, ModalScreen[dict]):
     def start_edit(self) -> None:
         """Enter on a row."""
 
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        if self.editing:
+            return action in ("cancel", "save")
+        return True
+
     def compose(self) -> ComposeResult:
         with Vertical(id="settings-box"):
-            yield Static(f"  {self._g('⚙')}  {self.heading}", id="settings-head")
-            yield Static("", id="settings-list")
+            yield Static(f"  {self._g('⚙')}  {self.heading}", id="settings-head", markup=False)
+            yield Static("", id="settings-list", markup=False)
             yield Input("", id="settings-input", placeholder=self.placeholder)
-            yield Static("", id="settings-error")
-            yield Static(self.hint, id="settings-hint")
+            yield Static("", id="settings-error", markup=False)
+            yield Static(self.hint, id="settings-hint", markup=False)
 
     def on_mount(self) -> None:
         self.query_one("#settings-input", Input).display = False
@@ -558,6 +578,9 @@ class ProxyScreen(ListEditScreen):
             if not text:
                 self.error = f"  {self._g('⚠')}  the proxy needs a URL"
                 return
+            if not text.lower().startswith(("http://", "https://")):
+                self.error = f"  {self._g('⚠')}  proxy URL must start with http:// or https://"
+                return
             self.url = text
         elif self.editing == "add":
             self.add_domain(value)
@@ -565,6 +588,9 @@ class ProxyScreen(ListEditScreen):
             text = value.strip().lower()
             if not text:
                 self.error = f"  {self._g('⚠')}  a domain cannot be empty"
+                return
+            if any(d == text and idx != self.cursor for idx, d in enumerate(self.domains)):
+                self.error = f"  {self._g('⚠')}  {text} is already listed"
                 return
             self.domains[self.cursor] = text
 
@@ -610,7 +636,7 @@ class HeadersScreen(ListEditScreen):
         del self.rules[self.cursor]
 
     def add_rule(self, raw: str) -> None:
-        parts = [piece.strip() for piece in raw.split("|")]
+        parts = [piece.strip() for piece in raw.split("|", 2)]
         if len(parts) != 3 or not all(parts):
             self.error = f"  {self._g('⚠')}  write it as {HEADER_FORM}"
             self._repaint()
@@ -712,6 +738,8 @@ class CategoriesScreen(ListEditScreen):
         return len(self.entries)
 
     def lines(self) -> list[str]:
+        if not self.entries:
+            return ["  (no categories)"]
         rows = []
         for index, name in enumerate(self.names):
             marker = "▌" if index == self.cursor else " "
@@ -775,3 +803,50 @@ class CategoriesScreen(ListEditScreen):
         }
         screen.original = dict(screen.values)
         self.app.push_screen(screen, lambda changes: self.apply_edit(name, changes or {}))
+
+
+DOMAIN_FORM = "host | category"
+
+
+class DomainsScreen(ListEditScreen):
+    """Per-domain category routing rules."""
+
+    heading = "Domains"
+    hint = HEADER_HINT
+    placeholder = DOMAIN_FORM
+
+    def __init__(self, cfg: Config):
+        super().__init__(cfg)
+        self.rules = list(cfg.domains.items())
+
+    def length(self) -> int:
+        return len(self.rules)
+
+    def lines(self) -> list[str]:
+        if not self.rules:
+            return ["  (no domain rules)"]
+        return [
+            f"{'▌' if index == self.cursor else ' '} {pad(host, 28)} {category}"
+            for index, (host, category) in enumerate(self.rules)
+        ]
+
+    def payload(self) -> dict:
+        return {("domains",): dict(self.rules)}
+
+    def remove_selected(self) -> None:
+        del self.rules[self.cursor]
+
+    def add_rule(self, raw: str) -> None:
+        parts = [piece.strip() for piece in raw.split("|", 1)]
+        if len(parts) != 2 or not all(parts):
+            self.error = f"  {self._g('⚠')}  write it as {DOMAIN_FORM}"
+            self._repaint()
+            return
+        host, category = parts[0].lower(), parts[1]
+        self.rules.append((host, category))
+        self.cursor = len(self.rules) - 1
+        self.error = ""
+        self._repaint()
+
+    def commit(self, value: str) -> None:
+        self.add_rule(value)

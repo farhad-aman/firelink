@@ -271,3 +271,17 @@ async def test_the_last_candidate_is_the_current_directory(cfg, tmp_path):
     async with app.run_test() as pilot:
         await pilot.pause()
         assert screen.choices[-1].kind == "cwd"
+
+
+async def test_cursor_clamps_after_deduplication_and_tab_survives(cfg, tmp_path):
+    dup = tmp_path / "same"
+    records = [{"path": str(dup / "a.mkv")}, {"path": str(dup / "b.mkv")}]
+    screen = make(cfg, tmp_path, records, filename="[Official Video].mkv")
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        screen.cursor = 99
+        screen._rebuild()
+        assert screen.cursor == len(screen.choices) - 1
+        await pilot.press("tab")
+        await pilot.pause()

@@ -506,3 +506,64 @@ async def test_closing_before_the_probe_lands_does_not_crash(cfg, spawned, monke
         for _ in range(30):
             await pilot.pause()
         assert spawned == []
+
+
+async def test_enter_on_cancel_button_dismisses_none(cfg, listing):
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    class Host(App):
+        def __init__(self, screen):
+            super().__init__()
+            self._screen = screen
+            self.result = "unset"
+
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+        def on_mount(self):
+            self.push_screen(self._screen, lambda v: setattr(self, "result", v))
+
+    screen = PlaylistScreen("List", listing)
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        screen.query_one("#cancel").focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is None
+
+
+async def test_queueing_large_shared_playlist_does_not_hit_recursion_limit(cfg, monkeypatch, state):
+    entries = [playlist.Entry(f"https://youtu.be/v{i}", f"Ep {i}") for i in range(400)]
+    spawned = []
+
+    class Host:
+        theme_data = __import__("firelink.theme", fromlist=["THEMES"]).THEMES["aurora"]
+
+        def push_screen(self, screen, cb):
+            pass
+
+        def run_worker(self, coro, exclusive=False):
+            pass
+
+    adder = ytadd.YouTubeAdder(
+        Host(),
+        cfg,
+        [e.url for e in entries],
+        state=state,
+        spawn=lambda job, st, cap: spawned.append(job),
+        titles={e.url: e.title for e in entries},
+        shared=True,
+        can_burn=False,
+    )
+    from firelink.youtube import DEFAULTS
+
+    adder._choices = DEFAULTS
+    adder._where = state
+    done = []
+    adder._finished = lambda a: done.append(len(a.queued))
+    adder._ask_options(0)
+    assert len(spawned) == 400
+    assert done == [400]

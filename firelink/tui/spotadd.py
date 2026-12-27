@@ -46,21 +46,25 @@ class SpotifyAdder:
         self.host.run_worker(self._resolve(), exclusive=False)
 
     async def _resolve(self) -> None:
-        try:
-            listing = await asyncio.to_thread(spotify.fetch, self.urls[0], self.cfg)
-        except spotify.SpotifyUnreadable as exc:
-            self.failed = str(exc)
+        all_tracks = []
+        first_error = ""
+        for url in self.urls:
+            try:
+                listing = await asyncio.to_thread(spotify.fetch, url, self.cfg)
+            except spotify.SpotifyUnreadable as exc:
+                if not first_error:
+                    first_error = str(exc)
+                self.notes.append(f"{url}: {exc}")
+                continue
+            self.notes.extend(spotify.listing_notes(listing))
+            all_tracks.extend(listing.tracks)
+        if not all_tracks:
+            self.failed = first_error or "nothing in it"
             self._done()
             return
-        self.notes.extend(spotify.listing_notes(listing))
-        if not listing.tracks:
-            self.failed = "nothing in it"
-            self._done()
-            return
-
         matches = await asyncio.to_thread(
             spotresolve.resolve,
-            listing.tracks,
+            all_tracks,
             # The search is a YouTube request, so it follows YouTube's rule
             # rather than Spotify's — and the proxy list decides, not the fact
             # that a proxy is configured.

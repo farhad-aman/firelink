@@ -65,6 +65,14 @@ async def settle_then_unlink(client, gid: str, path: Path) -> None:
 
 def in_flight(client) -> list[dict]:
     try:
+        if hasattr(client, "multicall"):
+            results = client.multicall([
+                ("aria2.tellActive",),
+                ("aria2.tellWaiting", 0, 1000),
+            ])
+            active = results[0][0] if isinstance(results[0], list) and results[0] else []
+            waiting = results[1][0] if isinstance(results[1], list) and results[1] else []
+            return list(active) + list(waiting)
         return list(client.tell_active()) + list(client.tell_waiting())
     except (Aria2Error, Aria2Unreachable):
         return []
@@ -85,43 +93,64 @@ class Queueing:
         self.history_log = history_log
 
     def add(self, urls: list[str], after=None) -> None:
-        self._next(list(urls), 0, after)
+        records = history.tail(self.history_log, 200)
+        flying = in_flight(self.client)
+        self._next(list(urls), 0, after, records=records, flying=flying)
 
-    def _next(self, urls: list[str], index: int, after=None) -> None:
+    def _next(
+        self,
+        urls: list[str],
+        index: int,
+        after=None,
+        records: list[dict] | None = None,
+        flying: list[dict] | None = None,
+    ) -> None:
         """One URL at a time, so a collision can be asked about before the next
         one is considered."""
-        if index >= len(urls):
-            if after is not None:
-                after()
-            return
-        url = urls[index]
-        name = routing.filename_from_url(url)
-        resolution = routing.resolve(url, name, self.cfg)
-        target = resolution.path / name if name else None
-        # A torrent is a hash until the swarm says what it holds, so there
-        # is no name yet to ask about a collision with.
-        collision = (
-            None
-            if torrent.is_torrent(url)
-            else duplicates.detect(
-                url, target, history.tail(self.history_log, 200), in_flight(self.client)
+        if records is None:
+            records = history.tail(self.history_log, 200)
+        if flying is None:
+            flying = in_flight(self.client)
+        while index < len(urls):
+            url = urls[index]
+            name = routing.filename_from_url(url)
+            resolution = routing.resolve(url, name, self.cfg)
+            target = resolution.path / name if name else None
+            # A torrent is a hash until the swarm says what it holds, so there
+            # is no name yet to ask about a collision with.
+            collision = (
+                None
+                if torrent.is_torrent(url)
+                else duplicates.detect(url, target, records, flying)
             )
-        )
-        if collision is None:
+            if collision is not None:
+                def decided(
+                    choice: str | None,
+                    cur_url: str = url,
+                    cur_res=resolution,
+                    cur_target: Path | None = target,
+                    next_index: int = index + 1,
+                ) -> None:
+                    """Escape declines this one and moves on — the dashboard has no
+                    batch to abandon."""
+                    if choice is not None:
+                        self.queue_one(cur_url, cur_res, choice, cur_target)
+                    self._next(
+                        urls,
+                        next_index,
+                        after,
+                        records=records,
+                        flying=in_flight(self.client),
+                    )
+
+                self.host.push_screen(
+                    DuplicateModal(name or url, collision, human_bytes(collision.size)), decided
+                )
+                return
             self.queue_one(url, resolution, None, target)
-            self._next(urls, index + 1, after)
-            return
-
-        def decided(choice: str | None) -> None:
-            """Escape declines this one and moves on — the dashboard has no
-            batch to abandon."""
-            if choice is not None:
-                self.queue_one(url, resolution, choice, target)
-            self._next(urls, index + 1, after)
-
-        self.host.push_screen(
-            DuplicateModal(name or url, collision, human_bytes(collision.size)), decided
-        )
+            index += 1
+        if after is not None:
+            after()
 
     def queue_one(
         self, url: str, resolution, decision: str | None, target: Path | None

@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rich.markup import escape as rich_escape
 from textual.widgets import Static
 
 from .. import checksum, clock, routing, torrent
@@ -21,12 +22,11 @@ from ..format import (
 from ..routing import OTHER, resolve, torrent_destination
 from ..theme import Theme, glyph, icon_for, ramp_color
 
-
 _MARKUP = re.compile(r"\[[^]]*\]")
 
 
 def escape(text: str) -> str:
-    return text.replace("[", "\\[")
+    return rich_escape(text)
 
 
 @dataclass
@@ -184,11 +184,19 @@ def _gradient_bar(row: Row, theme: Theme, width: int) -> str:
     )
 
 
-def _state_cell(row: Row, theme: Theme, frame: int) -> str:
+def _state_cell(row: Row, theme: Theme, frame: int, max_width: int = 0) -> str:
     if row.status == "error":
         mark = glyph("❌", theme.icons)
+        full_suffix = " — press r to retry"
+        detail = row.error or "failed"
+        if max_width > 0:
+            suffix = full_suffix if max_width >= cells(full_suffix) + cells(mark) + 6 else " (r)"
+            budget = max(4, max_width - cells(suffix) - cells(mark) - 1)
+            detail = fit(detail, budget).rstrip()
+        else:
+            suffix = full_suffix
         return _paint(
-            f"{mark} {escape(row.error or 'failed')} — press r to retry", theme.danger, theme
+            f"{mark} {escape(detail)}{suffix}", theme.danger, theme
         )
     if row.status == "paused":
         return _paint(f'{glyph("⏸", theme.icons)}  paused', theme.warn, theme)
@@ -200,34 +208,61 @@ def _state_cell(row: Row, theme: Theme, frame: int) -> str:
 
 
 def render_row(
-    row: Row, theme: Theme, width: int, selected: bool, frame: int, expanded: bool = False
+    row: Row,
+    theme: Theme,
+    width: int,
+    selected: bool,
+    frame: int,
+    expanded: bool = False,
+    marked: bool = False,
 ) -> list[str]:
     columns = columns_for_width(width)
-    marker = _paint("▌", row.category.hue, theme) if selected else " "
+    if selected:
+        marker = _paint("▌", row.category.hue, theme)
+    elif marked:
+        marker = _paint("*" if theme.mono else "●", theme.accent, theme)
+    else:
+        marker = " "
     icon = pad(icon_for(row.category, theme), ICON_CELL)
     sizes = (
         f"{human_bytes(row.done)} / {human_bytes(row.total)}" if row.total else human_bytes(row.done)
     )
     name = row.name or "(resolving…)"
+    if marked and selected:
+        name = f"{'*' if theme.mono else '●'} {name}"
     if row.proxied:
         name = f'{name} {glyph("🌐", theme.icons)}'
+    name_width = max(16, min(NAME_CELL, width - SIZE_CELL - ICON_CELL - 6))
     # Padded on display width, not codepoints: one emoji or fullwidth
     # character in a name would otherwise pull every later column left.
-    label = escape(fit(name, NAME_CELL))
+    label = escape(fit(name, name_width))
 
     head = f"{marker} {icon} {label} {rpad(sizes, SIZE_CELL)}"
 
     # Every cell keeps its column so the eye can run straight down a stack of
     # rows: "done" and "8.1 MB/s" are different lengths, and left unpadded they
     # shove the sparkline and the ETA around on every line.
+    bar_w = bar_width_for(width)
+    show_spark = "spark" in columns and row.status != "error"
+    show_eta = "eta" in columns and row.status != "error"
+    trailing = (
+        (SPARK_CELL + 2 if show_spark else 0)
+        + (ETA_CELL + 2 if show_eta else 0)
+        + (ADDED_CELL + 2 if "added" in columns else 0)
+        + (cells(row.category.name) + 2 if "folder" in columns else 0)
+    )
+    prefix_w = bar_w + 15
+    state_budget = (
+        max(STATE_CELL, width - prefix_w - trailing) if row.status == "error" else 0
+    )
     parts = [
-        f"{marker}     {_gradient_bar(row, theme, bar_width_for(width))}",
+        f"{marker}     {_gradient_bar(row, theme, bar_w)}",
         f"{row.pct:>4.0f}%",
-        _cell(_state_cell(row, theme, frame), STATE_CELL),
+        _cell(_state_cell(row, theme, frame, state_budget), STATE_CELL),
     ]
-    if "spark" in columns:
+    if show_spark:
         parts.append(_cell(_paint(sparkline(row.history, 8), theme.dim, theme), SPARK_CELL))
-    if "eta" in columns:
+    if show_eta:
         eta = _paint(f'{glyph("⏱", theme.icons)} {human_duration(row.eta)}', theme.dim, theme)
         parts.append(_cell(eta, ETA_CELL))
     if "added" in columns:
@@ -240,9 +275,14 @@ def render_row(
     lines = [head, body]
     if selected and expanded:
         # Also carries the added time, which the columns drop on a narrow terminal.
+        extra = f" · {escape(row.gid)}" if row.gid else ""
+        if row.error:
+            extra += f" · {escape(fit(row.error, 48).rstrip())}"
+        elif row.url:
+            extra += f" · {escape(fit(row.url, 48).rstrip())}"
         lines.append(
             f'{marker}     {glyph("📂", theme.icons)} {escape(str(row.path))} · '
-            f"{row.conns} conns · added {clock.stamp(row.started)}"
+            f"{row.conns} conns · added {clock.stamp(row.started)}{extra}"
         )
     return lines
 
@@ -264,6 +304,7 @@ class DownloadTable(Static):
         self.expanded = False
         self.text = ""
         self.placeholder = ""
+        self.selected_gids: set[str] = set()
 
     @property
     def selected_gid(self) -> str | None:
@@ -275,6 +316,28 @@ class DownloadTable(Static):
         if not self.rows:
             return
         self.cursor = max(0, min(len(self.rows) - 1, self.cursor + delta))
+        self.refresh_view()
+
+    def move_to(self, index: int) -> None:
+        if not self.rows:
+            return
+        self.cursor = max(0, min(len(self.rows) - 1, index))
+        self.refresh_view()
+
+    def toggle_mark(self, gid: str | None = None) -> None:
+        target = self.selected_gid if gid is None else gid
+        if not target:
+            return
+        if target in self.selected_gids:
+            self.selected_gids.discard(target)
+        else:
+            self.selected_gids.add(target)
+        self.refresh_view()
+
+    def clear_marks(self) -> None:
+        if not self.selected_gids:
+            return
+        self.selected_gids.clear()
         self.refresh_view()
 
     def cursor_span(self) -> tuple[int, int]:
@@ -294,6 +357,7 @@ class DownloadTable(Static):
             row.history = (previous.get(row.gid, []) + [row.speed])[-8:]
         anchor = self.selected_gid
         self.rows = rows
+        self.selected_gids &= {r.gid for r in rows}
         self.cursor = self._locate(anchor)
         self.refresh_view()
 
@@ -312,7 +376,9 @@ class DownloadTable(Static):
         return min(self.cursor, max(len(self.rows) - 1, 0))
 
     def animate(self) -> None:
-        if not self.display or len(self.rows) > ANIMATED_ROWS:
+        if not self.display or not self.rows or len(self.rows) > ANIMATED_ROWS:
+            return
+        if not any(getattr(row, "status", "waiting") in ("waiting", "queued") for row in self.rows):
             return
         self.refresh_view()
 
@@ -324,7 +390,13 @@ class DownloadTable(Static):
             selected = index == self.cursor
             lines.extend(
                 render_row(
-                    row, self.theme_data, width, selected, self.frame, selected and self.expanded
+                    row,
+                    self.theme_data,
+                    width,
+                    selected,
+                    self.frame,
+                    selected and self.expanded,
+                    marked=row.gid in self.selected_gids,
                 )
             )
             lines.append("")

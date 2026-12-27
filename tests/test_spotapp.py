@@ -158,3 +158,41 @@ def test_run_spotify_skips_the_live_view_when_nothing_queued(monkeypatch, tmp_pa
     monkeypatch.setattr(spotapp, "SpotifySetupApp", FakeApp)
     lines, cancelled = spotapp.run_spotify(config.defaults(), ["https://open.spotify.com/track/x"], tmp_path)
     assert lines == ["  skipped X — no match found"]
+
+
+async def test_spotify_setup_app_cancels_on_escape(tmp_path):
+    from textual.screen import ModalScreen
+
+    app = spotapp.SpotifySetupApp(config.defaults(), ["https://open.spotify.com/track/x"], tmp_path)
+    app.adder.start = lambda cb: None
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.push_screen(ModalScreen())
+        assert app.check_action("cancel", ()) is False
+        await app.pop_screen()
+        await pilot.press("escape")
+    assert app.cancelled is True
+
+
+async def test_spotify_adder_fetches_multiple_urls(monkeypatch, tmp_path):
+    from firelink import spotify, spotresolve
+    from firelink.tui.spotadd import SpotifyAdder
+
+    t1 = spotify.Track(title="One", artists=("A",), duration=100)
+    t2 = spotify.Track(title="Two", artists=("B",), duration=100)
+    by_url = {
+        "https://open.spotify.com/track/1": spotify.Listing([t1], "track", False),
+        "https://open.spotify.com/track/2": spotify.Listing([t2], "track", False),
+    }
+    monkeypatch.setattr(spotify, "fetch", lambda url, cfg: by_url[url])
+    seen = []
+    monkeypatch.setattr(spotresolve, "resolve", lambda tracks, **k: seen.extend(tracks) or [])
+
+    class Host:
+        def run_worker(self, coro, exclusive=False):
+            pass
+
+    adder = SpotifyAdder(Host(), config.defaults(), list(by_url), state=tmp_path)
+    adder._finished = lambda a: None
+    await adder._resolve()
+    assert [t.title for t in seen] == ["One", "Two"]

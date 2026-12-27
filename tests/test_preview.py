@@ -597,3 +597,23 @@ async def test_gids_only_construction_still_works(cfg):
         await pilot.pause()
         assert app.picking is False
         assert app.watch == {"g1"}
+
+
+async def test_preview_keeps_hint_on_resize_and_disables_dashboard_actions(cfg):
+    from firelink.tui.preview import PREVIEW_HINT
+
+    client = PreviewClient(active=("g1",))
+    app = PreviewApp(cfg, client, ["g1"])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.on_resize(None)
+        assert str(app.hint.render()) == PREVIEW_HINT
+        order_before = app.order
+        await pilot.press("s", "/", "S", "R", "escape", "question_mark", "v", "i")
+        await pilot.pause()
+        assert app.searching is False
+        assert app.order == order_before
+        assert app.table.selected_gids == set()
+        assert type(app.screen).__name__ not in ("SettingsMenuScreen", "HelpModal", "DetailModal")
+        await pilot.press("q")
+    assert app.results and app.results[0]["status"] == "complete"

@@ -82,10 +82,10 @@ class PickerScreen(ModalScreen[Path | CancelAll | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker-box"):
-            yield Static(self.header_text, id="picker-head")
+            yield Static(self.header_text, id="picker-head", markup=False)
             yield Input(placeholder="filter, or type a path…", id="picker-input")
             yield Static("", id="picker-list")
-            yield Static("", id="picker-error")
+            yield Static("", id="picker-error", markup=False)
             yield Static(PICKER_HINT, id="picker-hint")
 
     def on_mount(self) -> None:
@@ -112,7 +112,7 @@ class PickerScreen(ModalScreen[Path | CancelAll | None]):
                 seen.add(item.path)
                 unique.append(item)
         self.choices = unique
-        self.cursor = min(self.cursor, max(len(items) - 1, 0))
+        self.cursor = min(self.cursor, max(len(self.choices) - 1, 0))
         self.error = ""
         self._repaint()
 
@@ -131,7 +131,7 @@ class PickerScreen(ModalScreen[Path | CancelAll | None]):
             marker = "▌" if selected else " "
             icon = item.icon if self.theme_data.icons else item.kind[:2].upper().ljust(2)
             shown = escape(display_path(item.path))
-            line = f"{marker} {icon}  {shown:<44} {item.note}"
+            line = f"{marker} {icon}  {shown:<44} {escape(item.note)}"
             if selected and not self.theme_data.mono:
                 line = f"[{self.theme_data.accent}]{line}[/]"
             rows.append(line)

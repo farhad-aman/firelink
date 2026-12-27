@@ -174,3 +174,16 @@ def test_a_bar_with_no_counters_has_no_graph(th):
 
 def test_the_bar_survives_a_width_of_one(th):
     assert render_status(stats_from(gstat(), 0), [1], th, 1)
+
+
+def test_stats_from_includes_youtube_jobs():
+    jobs = [
+        {"status": "active", "speed": 500},
+        {"status": "burning", "speed": 0},
+        {"status": "queued", "speed": 0},
+        {"status": "paused", "speed": 999},
+    ]
+    st = stats_from(gstat(downloadSpeed="100", numActive="1", numWaiting="2"), 10, jobs)
+    assert st.speed == 600
+    assert st.active == 3
+    assert st.waiting == 3

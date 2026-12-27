@@ -1427,3 +1427,132 @@ async def test_retry_keeps_the_folder_headers_and_checksum_it_was_started_with(c
     assert sent["dir"] == "/Users/me/iso"
     assert "Cookie: x" in sent["header"]
     assert sent["checksum"] == "sha-256=abc"
+
+
+async def test_reload_config_updates_queueing_cfg(cfg):
+    from firelink import config as config_module
+
+    client = FakeClient()
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        updated = config_module.replace(cfg, proxy="http://127.0.0.1:9999")
+        app.reload_config(updated)
+        assert app.queueing.cfg.proxy == "http://127.0.0.1:9999"
+
+
+async def test_active_actions_ignored_on_completed_tab(cfg):
+    client = FakeClient()
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("tab")
+        await pilot.pause()
+        assert app.showing_completed is True
+        await pilot.press("space", "p", "u", "J", "K", "enter", "l", "v", "V", "X", "E")
+        await pilot.pause()
+        assert client.paused == []
+        assert client.unpaused == []
+        assert client.positions == []
+        assert app.table.expanded is False
+        assert app.table.selected_gids == set()
+        assert type(app.screen).__name__ != "SpeedLimitModal"
+
+
+async def test_refresh_data_uses_multicall_and_surfaces_auth_fault(cfg):
+    from firelink.rpc import Aria2Error
+
+    class MulticallClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.fail = False
+            self.multi_calls = 0
+
+        def multicall(self, calls):
+            self.multi_calls += 1
+            if self.fail:
+                raise Aria2Error(1, "Unauthorized")
+            return [
+                [self.active],
+                [[]],
+                [self.get_global_stat()],
+                [[]],
+            ]
+
+        def get_options(self, gids):
+            return {gid: {"all-proxy": "http://127.0.0.1:2080"} for gid in gids}
+
+    client = MulticallClient()
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.refresh_data()
+        assert client.multi_calls >= 1
+        assert app.disconnected is False
+        assert all(r.proxied for r in app.table.rows)
+        client.fail = True
+        await app.refresh_data()
+        assert app.disconnected is True
+
+
+async def test_refresh_data_keeps_youtube_jobs_when_aria2_is_unreachable(cfg, monkeypatch, tmp_path):
+    from firelink import youtube, ytjob
+    from firelink.rpc import Aria2Unreachable
+    from firelink.tui import app as app_module
+
+    monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
+    job = ytjob.new_job("https://youtu.be/abc", tmp_path / "dest", youtube.DEFAULTS)
+    job.update(status="active", title="Clip")
+    ytjob.save(tmp_path / "yt", job)
+
+    client = FakeClient()
+
+    def down():
+        raise Aria2Unreachable("down")
+
+    client.tell_active = down
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.refresh_data()
+        assert app.disconnected is True
+        assert any(r.gid == job["id"] for r in app.table.rows)
+
+
+async def test_errored_aria2_download_from_tell_stopped_is_shown(cfg):
+    client = FakeClient()
+    client.active = []
+    client.tell_stopped = lambda offset=0, num=1000: [{
+        "gid": "err1",
+        "status": "error",
+        "totalLength": "1000",
+        "completedLength": "100",
+        "downloadSpeed": "0",
+        "connections": "0",
+        "files": [{"path": "/tmp/broken.iso", "uris": [{"uri": "https://e.com/broken.iso"}]}],
+        "errorCode": "22",
+    }]
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.refresh_data()
+        assert any(r.gid == "err1" and r.status == "error" for r in app.table.rows)
+
+
+async def test_limit_modal_rejects_invalid_rate_and_prefills_download_limit(cfg):
+    client = FakeClient()
+    client.options["g1"] = {"max-download-limit": "500K"}
+    changed = []
+    client.change_option = lambda gid, opts: changed.append((gid, opts))
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("l")
+        await pilot.pause()
+        assert app.screen.current == "500K"
+        from textual.widgets import Input
+
+        app.screen.query_one("#rate", Input).value = "banana"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert changed == []

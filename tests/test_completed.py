@@ -163,3 +163,19 @@ def test_a_direct_record_is_not_badged(th):
 
     record = {"name": "a.iso", "status": "ok", "bytes": 10, "ts": 1, "path": ""}
     assert "🌐" not in render_entry(record, th, selected=False, now=2)
+
+
+def test_move_does_not_restat_files_on_disk(tmp_path, th, monkeypatch):
+    from firelink.tui import completed as completed_module
+    from firelink.tui.completed import CompletedTable
+
+    log = tmp_path / "history.jsonl"
+    for i in range(3):
+        history.append(record(name=f"f{i}", ts=i, path=str(tmp_path / f"f{i}")), log)
+    table = CompletedTable(th)
+    table.load(log)
+    calls = []
+    monkeypatch.setattr(completed_module, "_exists", lambda rec: calls.append(rec) or False)
+    table.move(1)
+    table.move(1)
+    assert calls == []

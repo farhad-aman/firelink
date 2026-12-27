@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
@@ -23,6 +23,8 @@ class MatchScreen(ModalScreen[list | None]):
     BINDINGS = [
         Binding("up", "previous_track", "previous", show=False, priority=True),
         Binding("down", "next_track", "next", show=False, priority=True),
+        ("j", "next_track", "next"),
+        ("k", "previous_track", "previous"),
         Binding("right", "next_take", "other take", show=False, priority=True),
         Binding("left", "previous_take", "previous take", show=False, priority=True),
         Binding("enter", "accept", "accept", priority=True),
@@ -47,9 +49,10 @@ class MatchScreen(ModalScreen[list | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="match-box"):
-            yield Static(self.header_text, id="match-head")
-            yield Static("", id="match-list")
-            yield Static(MATCH_HINT, id="match-hint")
+            yield Static(self.header_text, id="match-head", markup=False)
+            with VerticalScroll(id="match-scroll", can_focus=False):
+                yield Static("", id="match-list", markup=False)
+            yield Static(MATCH_HINT, id="match-hint", markup=False)
 
     def on_mount(self) -> None:
         self._repaint()
@@ -73,6 +76,15 @@ class MatchScreen(ModalScreen[list | None]):
         listing = self.query("#match-list")
         if listing:
             listing.first(Static).update("\n".join(rows))
+        scroll = self.query("#match-scroll")
+        if scroll:
+            box = scroll.first(VerticalScroll)
+            top = box.scroll_offset.y
+            visible = box.size.height or 20
+            if self.cursor < top:
+                box.scroll_to(y=self.cursor, animate=False)
+            elif self.cursor >= top + visible:
+                box.scroll_to(y=self.cursor - visible + 1, animate=False)
 
     def action_next_track(self) -> None:
         self.cursor = min(self.cursor + 1, len(self.matches) - 1)

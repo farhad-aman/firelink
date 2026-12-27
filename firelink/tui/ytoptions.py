@@ -58,18 +58,20 @@ class YouTubeOptionsScreen(ModalScreen[Choices | None]):
         choices: Choices = DEFAULTS,
         can_burn: bool = True,
         offer: Offer | None = None,
+        probing: bool = False,
     ):
         super().__init__()
         self.video_title = title
         self.can_burn = can_burn
         self.offer = offer
-        self.values = dict(
-            video=choices.video,
-            audio=choices.audio,
-            subs=choices.subs,
-            sub_lang=choices.sub_lang,
-            container=choices.container,
-        )
+        self._probing = probing
+        self.values = {
+            "video": choices.video,
+            "audio": choices.audio,
+            "subs": choices.subs,
+            "sub_lang": choices.sub_lang,
+            "container": choices.container,
+        }
         self.field = 0
         self.body = ""
         self.head = f"  ▶  {title}"
@@ -129,14 +131,25 @@ class YouTubeOptionsScreen(ModalScreen[Choices | None]):
         one is not, which _repaint handles for itself.
         """
         if offer.empty:
+            self.mark_probe_done()
             return
         self.offer = offer
+        self._probing = False
         if offer.audio_only:
             self.values["video"] = "none"
         for field in self.FIELDS:
             self.values[field] = self._nearest(field, self.values[field])
         self.field = min(self.field, len(self.visible_fields()) - 1)
+        self.mark_probe_done()
         self._repaint()
+
+    def mark_probe_done(self) -> None:
+        self._probing = False
+        status = self.query("#yt-probe")
+        if status:
+            widget = status.first(Static)
+            widget.update("")
+            widget.display = False
 
     def _nearest(self, field: str, current: str) -> str:
         options = self.options_for(field)
@@ -149,11 +162,19 @@ class YouTubeOptionsScreen(ModalScreen[Choices | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="yt-box"):
-            yield Static(self.head, id="yt-head")
-            yield Static("", id="yt-list")
-            yield Static(HINT, id="yt-hint")
+            yield Static(self.head, id="yt-head", markup=False)
+            yield Static("", id="yt-list", markup=False)
+            yield Static(
+                "  probing available formats…" if self._probing else "",
+                id="yt-probe",
+                markup=False,
+            )
+            yield Static(HINT, id="yt-hint", markup=False)
 
     def on_mount(self) -> None:
+        status = self.query("#yt-probe")
+        if status:
+            status.first(Static).display = self._probing
         self._repaint()
 
     def _repaint(self) -> None:

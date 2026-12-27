@@ -1,6 +1,8 @@
+import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from textual.app import App, ComposeResult
@@ -11,9 +13,12 @@ from textual.widgets import Static
 
 from .. import (
     cli,
+    clock,
     config,
     instance,
+    platform,
     routing,
+    schedule,
     search,
     sort,
     spotify,
@@ -24,17 +29,40 @@ from .. import (
     ytqueue,
 )
 from ..config import CONFIG_FILE, STATE_DIR, Config
+from ..format import human_bytes, human_duration, human_speed
 from ..rpc import Aria2Error, Aria2Unreachable
-from .chrome import CSS, DONE_KEYS, HINT, HINT_DONE, HINT_KEYS, render_hint, splash
+from . import spotadd, ytadd, ytflow
+from .chrome import (
+    CSS,
+    DONE_KEYS,
+    HINT,
+    HINT_DONE,
+    HINT_KEYS,
+    css_variables,
+    render_hint,
+    splash,
+)
 from .completed import CompletedTable, record_path
 from .deleting import Deleting
+from .modals import (
+    AddUrlModal,
+    DeleteModal,
+    DetailModal,
+    HelpModal,
+    SpeedLimitModal,
+    write_clipboard,
+)
 from .queueing import Queueing
-from . import spotadd, ytadd, ytflow
-from .modals import AddUrlModal, SpeedLimitModal, write_clipboard
-from .searchbar import INPUT_ID, NOTE_ID, SearchCancelled, SearchInput, SearchNote, empty_note
+from .searchbar import (
+    INPUT_ID,
+    NOTE_ID,
+    SearchCancelled,
+    SearchInput,
+    SearchNote,
+    empty_note,
+)
 from .status import StatusBar, stats_from
 from .table import DownloadTable, is_youtube_row, row_from_job, row_from_status
-
 
 SETTLED = ("removed", "error", "complete")
 SETTLE_TIMEOUT = 5.0
@@ -63,10 +91,23 @@ class FirelinkApp(App):
         ("R", "flip_sort", "reverse sort"),
         ("y", "copy_url", "copy url"),
         ("Y", "copy_path", "copy path"),
+        ("v", "toggle_mark", "select"),
+        ("V", "clear_marks", "clear selection"),
+        ("X", "clear_failed", "clear failed"),
+        ("E", "retry_failed", "retry failed"),
+        ("i", "inspect", "details"),
+        ("question_mark", "help", "help"),
+        ("f1", "help", "help"),
         Binding("tab", "toggle_tab", "completed", priority=True),
         ("enter", "expand", "expand"),
         ("down", "cursor_down", "down"),
         ("up", "cursor_up", "up"),
+        ("j", "cursor_down", "down"),
+        ("k", "cursor_up", "up"),
+        ("g", "cursor_top", "top"),
+        ("G", "cursor_bottom", "bottom"),
+        ("pageup", "page_up", "page up"),
+        ("pagedown", "page_down", "page down"),
         ("q", "quit", "quit"),
     ]
 
@@ -96,12 +137,17 @@ class FirelinkApp(App):
         self.order = sort.DEFAULT
         self.done_order = sort.DONE_DEFAULT
         self.rows_raw: list = []
-        self.youtube_adder = None
-        self.spotify_adder = None
+        self.youtube_adder: ytadd.YouTubeAdder | None = None
+        self.spotify_adder: spotadd.SpotifyAdder | None = None
+        self._after_spotify: Callable[[], None] | None = None
+        self._can_burn: bool | None = None
         self.search_note = SearchNote(self.theme_data, id=NOTE_ID)
         self.search_input: SearchInput | None = None
         self.queueing = Queueing(self, cfg, client, self.history_log)
         self.deleting = Deleting(self, client, STATE_DIR, self.history_log)
+        self._refresh_lock = asyncio.Lock()
+        self._started_cache: tuple[tuple[int, int], dict[str, int]] | None = None
+        self._yt_cache: dict[str, tuple[int, int, dict]] = {}
 
     def get_css_variables(self) -> dict[str, str]:
         """Textual's stock palette is blue and orange, which is why the modals
@@ -109,18 +155,7 @@ class FirelinkApp(App):
         chrome follows whichever theme is chosen."""
         # Textual asks for these during App.__init__, before our theme exists.
         chosen = getattr(self, "theme_data", None) or theme.THEMES[theme.DEFAULT]
-        return {
-            **super().get_css_variables(),
-            "firelink-accent": chosen.accent,
-            "firelink-danger": chosen.danger,
-            "firelink-ok": chosen.ok,
-            "firelink-warn": chosen.warn,
-            "firelink-dim": chosen.dim,
-            "firelink-text": "#d7dae0" if not chosen.mono else "#ffffff",
-            "firelink-surface": "#15171c" if not chosen.mono else "#000000",
-            "firelink-quiet": "#232833" if not chosen.mono else "#222222",
-            "firelink-veil": "rgba(8,10,14,0.65)",
-        }
+        return {**super().get_css_variables(), **css_variables(chosen)}
 
     def compose(self) -> ComposeResult:
         yield self.status
@@ -139,6 +174,10 @@ class FirelinkApp(App):
 
     def on_resize(self, _event) -> None:
         self._repaint_hint()
+        if self.showing_completed:
+            self.completed.refresh_view()
+        else:
+            self.table.refresh_view()
 
     def on_mount(self) -> None:
         # Textual reads the CSS variables inside App.__init__, before the line
@@ -149,17 +188,28 @@ class FirelinkApp(App):
         self.sweep_jobs()
         self.completed.display = False
         self.search_note.display = False
-        self.set_interval(0.5, self.refresh_data)
+        self.set_interval(0.5, self._tick_refresh)
         self.set_interval(0.1, self.table.animate)
         # Every tick reads every job record. A finished album left hundreds of
         # them to parse twice a second for as long as the dashboard stayed open.
-        self.set_interval(JOB_SWEEP, self.sweep_jobs)
+        self.set_interval(JOB_SWEEP, self._schedule_sweep)
         if self.fills_queue:
             # Now, for whatever a reboot stranded, and then slowly: a supervisor
             # killed mid-session frees its slot without handing it on.
-            self.fill_youtube_queue()
-            self.set_interval(QUEUE_SWEEP, self.fill_youtube_queue)
-        self.call_after_refresh(self.refresh_data)
+            self._schedule_fill()
+            self.set_interval(QUEUE_SWEEP, self._schedule_fill)
+        self.call_after_refresh(self._tick_refresh)
+
+    def _schedule_sweep(self) -> None:
+        self.run_worker(self.sweep_jobs, thread=True, exclusive=True, group="sweep")
+
+    def _schedule_fill(self) -> None:
+        self.run_worker(self.fill_youtube_queue, thread=True, exclusive=True, group="fill")
+
+    async def _tick_refresh(self) -> None:
+        if self._refresh_lock.locked():
+            return
+        await self.refresh_data()
 
     def sweep_jobs(self) -> None:
         try:
@@ -194,6 +244,7 @@ class FirelinkApp(App):
         """
         was = self.cfg
         self.cfg = cfg
+        self.queueing.cfg = cfg
         self.theme_data = theme.select(cfg)
         for widget in (self.status, self.table, self.completed, self.search_note):
             widget.theme_data = self.theme_data
@@ -212,14 +263,21 @@ class FirelinkApp(App):
         """A download's options never change under us, so each gid is asked
         about once — the table refreshes twice a second."""
         live = {item.get("gid", "") for item in items}
-        for gid in live - self.proxied.keys():
-            if not gid:
-                continue
+        missing = [gid for gid in live - self.proxied.keys() if gid]
+        if missing and hasattr(self.client, "get_options"):
             try:
-                options = self.client.get_option(gid)
+                options_by_gid = self.client.get_options(missing)
             except (Aria2Error, Aria2Unreachable):
-                continue
-            self.proxied[gid] = bool(options.get("all-proxy") or options.get("http-proxy"))
+                options_by_gid = {}
+            for gid, options in options_by_gid.items():
+                self.proxied[gid] = bool(options.get("all-proxy") or options.get("http-proxy"))
+        else:
+            for gid in missing:
+                try:
+                    options = self.client.get_option(gid)
+                except (Aria2Error, Aria2Unreachable):
+                    continue
+                self.proxied[gid] = bool(options.get("all-proxy") or options.get("http-proxy"))
         self.proxied = {gid: flag for gid, flag in self.proxied.items() if gid in live}
 
     @property
@@ -266,6 +324,9 @@ class FirelinkApp(App):
         without this the only way back to the full list is to reopen the box
         and empty it by hand.
         """
+        if not search.active(self.search_query) and self.table.selected_gids:
+            self.table.clear_marks()
+            return
         self.search_query = ""
         self._reload_completed()
         self._repaint_search()
@@ -328,50 +389,128 @@ class FirelinkApp(App):
     def _after_refresh(self, items: list[dict]) -> None:
         return None
 
-    async def refresh_data(self) -> None:
+    def _poll_snapshot(
+        self,
+    ) -> tuple[list[dict], dict | None, list[dict], dict[str, int], str, str, str]:
+        aria2_error = ""
+        aria2_kind = ""
+        polled: list[dict] = []
+        stat: dict | None = None
         try:
-            polled = list(self.client.tell_active()) + list(self.client.tell_waiting())
-            stat = self.client.get_global_stat()
-        except (Aria2Unreachable, Aria2Error):
-            self.disconnected = True
-            self.status.update(f"[{self.theme_data.danger}]⚠ daemon lost — reconnecting[/]")
-            return
-        self.disconnected = False
-        items = self._filter_items(polled)
-        self._proxy_flags(items)
-        queued_at = self._queue_times(polled)
-        rows = [
-            row_from_status(
-                item,
-                self.cfg,
-                self.proxied.get(item.get("gid", ""), False),
-                queued_at.get(item.get("gid", ""), 0),
+            if hasattr(self.client, "multicall"):
+                calls = [
+                    ("aria2.tellActive",),
+                    ("aria2.tellWaiting", 0, 1000),
+                    ("aria2.getGlobalStat",),
+                ]
+                if self.fills_queue:
+                    calls.append(("aria2.tellStopped", 0, 1000))
+                results = self.client.multicall(calls)
+                active = results[0][0] if isinstance(results[0], list) and results[0] else []
+                waiting = results[1][0] if isinstance(results[1], list) and results[1] else []
+                stat = results[2][0] if isinstance(results[2], list) and results[2] else {}
+                raw_stopped = (
+                    results[3][0]
+                    if self.fills_queue and len(results) > 3 and isinstance(results[3], list) and results[3]
+                    else []
+                )
+                polled = list(active) + list(waiting) + [
+                    item for item in raw_stopped if item.get("status") == "error"
+                ]
+            else:
+                polled = list(self.client.tell_active()) + list(self.client.tell_waiting())
+                if self.fills_queue and hasattr(self.client, "tell_stopped"):
+                    polled += [
+                        item for item in self.client.tell_stopped() if item.get("status") == "error"
+                    ]
+                stat = self.client.get_global_stat()
+        except Aria2Unreachable:
+            aria2_kind = "lost"
+        except Aria2Error as exc:
+            aria2_kind = "error"
+            aria2_error = str(exc)
+
+        items = self._filter_items(polled) if stat is not None else []
+        queued_at: dict[str, int] = {}
+        if stat is not None:
+            self._proxy_flags(items)
+            queued_at = self._queue_times(polled)
+        jobs = self._youtube_jobs()
+        rate, _why = schedule.effective(STATE_DIR, self.cfg, schedule.now_minute())
+        limit_label = f"cap {rate}" if rate not in ("", "0") else ""
+        return items, stat, jobs, queued_at, aria2_kind, aria2_error, limit_label
+
+    async def refresh_data(self) -> None:
+        async with self._refresh_lock:
+            (
+                items,
+                stat,
+                jobs,
+                queued_at,
+                aria2_kind,
+                aria2_error,
+                limit_label,
+            ) = await asyncio.to_thread(self._poll_snapshot)
+            rows = [
+                row_from_status(
+                    item,
+                    self.cfg,
+                    self.proxied.get(item.get("gid", ""), False),
+                    queued_at.get(item.get("gid", ""), 0),
+                )
+                for item in items
+            ]
+            rows += [row_from_job(job, self.cfg) for job in jobs]
+            self.search_total = len(rows)
+            # Before set_rows, which is what draws the placeholder. Setting it after
+            # leaves the message a frame behind the query it is describing.
+            if search.active(self.search_query):
+                self.table.placeholder = empty_note(self.search_query, self.theme_data)
+            elif self.splash_when_empty and not self.showing_completed:
+                self.table.placeholder = splash(self.theme_data)
+            self.rows_raw = search.keep(rows, self.search_query, lambda row: row.name)
+            self.table.set_rows(sort.apply_rows(self.rows_raw, self.order))
+            if aria2_kind == "lost":
+                self.disconnected = True
+                self.status.update(f"[{self.theme_data.danger}]⚠ daemon lost — reconnecting[/]")
+                self._repaint_search()
+                return
+            if aria2_kind == "error":
+                self.disconnected = True
+                self.status.update(
+                    f"[{self.theme_data.danger}]⚠ aria2 error: {aria2_error}[/]"
+                )
+                self._repaint_search()
+                return
+            self.disconnected = False
+            elapsed = int(time.monotonic() - self.started)
+            self.status.update_stats(
+                stats_from(stat, elapsed, jobs), self.sort_badge(), limit_label
             )
-            for item in items
-        ]
-        rows += [row_from_job(job, self.cfg) for job in self._youtube_jobs()]
-        self.search_total = len(rows)
-        # Before set_rows, which is what draws the placeholder. Setting it after
-        # leaves the message a frame behind the query it is describing.
-        if search.active(self.search_query):
-            self.table.placeholder = empty_note(self.search_query, self.theme_data)
-        elif self.splash_when_empty and not self.showing_completed:
-            self.table.placeholder = splash(self.theme_data)
-        self.rows_raw = search.keep(rows, self.search_query, lambda row: row.name)
-        self.table.set_rows(sort.apply_rows(self.rows_raw, self.order))
-        elapsed = int(time.monotonic() - self.started)
-        self.status.update_stats(stats_from(stat, elapsed), self.sort_badge())
-        self._repaint_search()
-        self._after_refresh(items)
+            self._repaint_search()
+            self._after_refresh(items)
 
     def _queue_times(self, polled: list[dict]) -> dict[str, int]:
         """When each live download was added, forgetting the ones that have left."""
+        path = STATE_DIR / started.LOG
+        try:
+            st = path.stat()
+        except OSError:
+            self._started_cache = None
+            return {}
+        sig = (st.st_mtime_ns, st.st_size)
+        if self._started_cache is not None and self._started_cache[0] == sig:
+            return self._started_cache[1]
         try:
             times = started.load(STATE_DIR)
             if started.overgrown(times):
                 started.prune(STATE_DIR, [item.get("gid", "") for item in polled])
+                times = started.load(STATE_DIR)
+                st = path.stat()
+                sig = (st.st_mtime_ns, st.st_size)
         except OSError:
             return {}
+        self._started_cache = (sig, times)
         return times
 
     def _selected(self):
@@ -402,6 +541,137 @@ class FirelinkApp(App):
         self._active_widget().move(-1)
         self._scroll_to_cursor()
 
+    def action_cursor_top(self) -> None:
+        self._active_widget().move_to(0)
+        self._scroll_to_cursor()
+
+    def action_cursor_bottom(self) -> None:
+        widget = self._active_widget()
+        widget.move_to(max(len(widget.rows) - 1, 0))
+        self._scroll_to_cursor()
+
+    def _page_step(self) -> int:
+        height = self.query_one("#body", VerticalScroll).size.height or 12
+        return max(1, height - 2 if self.showing_completed else height // 3)
+
+    def action_page_up(self) -> None:
+        self._active_widget().move(-self._page_step())
+        self._scroll_to_cursor()
+
+    def action_page_down(self) -> None:
+        self._active_widget().move(self._page_step())
+        self._scroll_to_cursor()
+
+    def action_toggle_mark(self) -> None:
+        if self.showing_completed:
+            return
+        self.table.toggle_mark()
+        self.table.move(1)
+        self._scroll_to_cursor()
+
+    def action_clear_marks(self) -> None:
+        if self.showing_completed:
+            return
+        self.table.clear_marks()
+
+    def _action_rows(self) -> list:
+        if self.table.selected_gids:
+            return [row for row in self.table.rows if row.gid in self.table.selected_gids]
+        row = self._selected()
+        return [row] if row is not None else []
+
+    def action_help(self) -> None:
+        self.push_screen(HelpModal())
+
+    def action_inspect(self) -> None:
+        if self.showing_completed:
+            record = self.completed.selected
+            if record is None:
+                return
+            path = record_path(record)
+            path_text = str(path) if path else ""
+            if path and not path.exists():
+                path_text += "  (file gone)"
+            seconds = int(record.get("seconds", 0) or 0)
+            size = int(record.get("bytes", 0) or 0)
+            took = ""
+            if seconds > 0:
+                avg = int(record.get("avg_bps", 0) or 0) or size // seconds
+                took = f"{human_duration(seconds)} (avg {human_speed(avg)})"
+            fields = [
+                ("Status", record.get("status", "")),
+                ("Size", human_bytes(size)),
+                ("Duration", took),
+                ("Category", record.get("category", "")),
+                ("Finished", clock.stamp(record.get("ts"))),
+                ("Proxy", "yes" if record.get("proxy") else "no"),
+                ("Path", path_text),
+                ("URL", record.get("url", "") or ""),
+                ("Error", record.get("error", "") or ""),
+            ]
+            self.push_screen(
+                DetailModal(
+                    record.get("name", "") or "(unnamed)",
+                    fields,
+                    url=record.get("url", "") or "",
+                    path=str(path) if path else "",
+                )
+            )
+            return
+        row = self._selected()
+        if row is None:
+            return
+        limit_text = ""
+        extra_fields: list[tuple[str, str]] = []
+        if is_youtube_row(row):
+            job = self._job_for(row)
+            if job:
+                choices = job.get("choices") or {}
+                extra_fields.append(
+                    (
+                        "Format",
+                        (
+                            f"video={choices.get('video', 'best')} "
+                            f"audio={choices.get('audio', 'best')} "
+                            f"subs={choices.get('subs', 'off')} "
+                            f"container={choices.get('container', 'mp4')}"
+                        ),
+                    )
+                )
+            limit_text = self.cfg.limits.per_download
+        else:
+            try:
+                opts = self.client.get_option(row.gid)
+                limit_text = opts.get("max-download-limit", "") or ""
+            except (Aria2Error, Aria2Unreachable, AttributeError):
+                pass
+        limit_shown = "off" if limit_text in ("", "0") else limit_text
+        progress = f"{human_bytes(row.done)} / {human_bytes(row.total)} ({row.pct:.1f}%)" if row.total else human_bytes(row.done)
+        fields = [
+            ("Status", row.status),
+            ("GID", row.gid),
+            ("Progress", progress),
+            ("Speed", human_speed(row.speed) if row.speed else ""),
+            ("ETA", human_duration(row.eta) if row.eta >= 0 else ""),
+            ("Connections", str(row.conns) if row.conns else ""),
+            ("Speed limit", limit_shown),
+            ("Category", row.category.name),
+            ("Proxy", "yes" if row.proxied else "no"),
+            ("Added", clock.stamp(row.started)),
+            *extra_fields,
+            ("Path", str(row.path) if row.path and row.path.name else ""),
+            ("URL", row.url),
+            ("Error", row.error),
+        ]
+        self.push_screen(
+            DetailModal(
+                row.name or row.gid,
+                fields,
+                url=row.url,
+                path=str(row.path) if row.path and row.path.name else "",
+            )
+        )
+
     def _scroll_to_cursor(self) -> None:
         """Keep the selected row on screen.
 
@@ -418,6 +688,9 @@ class FirelinkApp(App):
             body.scroll_to(y=start + height - visible, animate=False)
 
     def action_expand(self) -> None:
+        if self.showing_completed:
+            self.action_inspect()
+            return
         self.table.expanded = not self.table.expanded
         self.table.refresh_view()
 
@@ -436,17 +709,47 @@ class FirelinkApp(App):
         return True
 
     def action_toggle(self) -> None:
-        row = self._selected()
-        if row is None:
+        if self.showing_completed:
             return
-        if is_youtube_row(row):
-            self._toggle_youtube(row)
-        elif row.status == "paused":
-            self.rpc(f"could not resume {row.name}", lambda: self.client.unpause(row.gid))
-        else:
-            self.rpc(f"could not pause {row.name}", lambda: self.client.pause(row.gid))
+        targets = self._action_rows()
+        if not targets:
+            return
+        if len(targets) == 1:
+            row = targets[0]
+            if is_youtube_row(row):
+                self._toggle_youtube(row)
+            elif row.status == "paused":
+                self.rpc(f"could not resume {row.name}", lambda: self.client.unpause(row.gid))
+            else:
+                self.rpc(f"could not pause {row.name}", lambda: self.client.pause(row.gid))
+            self.table.clear_marks()
+            return
+        resume = any(row.status == "paused" for row in targets)
+        refused = 0
+        for row in targets:
+            if is_youtube_row(row):
+                if resume and row.status == "paused":
+                    self._resume_youtube(row)
+                elif not resume and row.status not in ("paused", "error"):
+                    self._pause_youtube(row)
+                continue
+            if resume and row.status != "paused":
+                continue
+            if not resume and row.status not in ("active", "waiting"):
+                continue
+            try:
+                if resume:
+                    self.client.unpause(row.gid)
+                else:
+                    self.client.pause(row.gid)
+            except (Aria2Error, Aria2Unreachable):
+                refused += 1
+        self.table.clear_marks()
+        self._note_refusals(refused, "resume" if resume else "pause")
 
     def action_pause_all(self) -> None:
+        if self.showing_completed:
+            return
         refused = 0
         for row in self.table.rows:
             if is_youtube_row(row):
@@ -459,6 +762,8 @@ class FirelinkApp(App):
         self._note_refusals(refused, "pause")
 
     def action_resume_all(self) -> None:
+        if self.showing_completed:
+            return
         refused = 0
         for row in self.table.rows:
             if is_youtube_row(row):
@@ -481,9 +786,10 @@ class FirelinkApp(App):
             )
 
     def _job_for(self, row) -> dict | None:
-        return next(
-            (j for j in ytjob.list_jobs(STATE_DIR / "yt") if j.get("id") == row.gid), None
-        )
+        try:
+            return ytjob.read(STATE_DIR / "yt" / f"{row.gid}.json")
+        except (OSError, ValueError):
+            return None
 
     def _toggle_youtube(self, row) -> None:
         if row.status == "paused":
@@ -492,9 +798,7 @@ class FirelinkApp(App):
             self._pause_youtube(row)
 
     def _pause_youtube(self, row) -> None:
-        job = self._job_for(row)
-        if job is not None:
-            ytjob.pause(STATE_DIR / "yt", job)
+        ytjob.update(STATE_DIR / "yt", row.gid, {"status": "paused", "speed": 0})
 
     def _resume_youtube(self, row) -> None:
         job = self._job_for(row)
@@ -502,9 +806,13 @@ class FirelinkApp(App):
             ytflow.resume(job, STATE_DIR)
 
     def action_move_down(self) -> None:
+        if self.showing_completed:
+            return
         self._reorder(1)
 
     def action_move_up(self) -> None:
+        if self.showing_completed:
+            return
         self._reorder(-1)
 
     def _reorder(self, offset: int) -> None:
@@ -512,7 +820,7 @@ class FirelinkApp(App):
         if row is None:
             return
         if is_youtube_row(row):
-            self.notify("YouTube downloads start at once — there is no queue to move in")
+            self.notify("media downloads start at once — there is no queue to move in")
             return
         if sort.sorted_away(self.order):
             # "Down" has no meaning when the list is ordered by size: the row
@@ -550,19 +858,13 @@ class FirelinkApp(App):
         row = self._selected()
         return row.url if row else ""
 
-    def action_retry(self) -> None:
-        if self.showing_completed:
-            self._download_again()
-            return
-        row = self._selected()
-        if row is None or row.status != "error":
-            return
+    def _retry_row(self, row, quiet: bool = False) -> bool:
         if is_youtube_row(row):
-            self._retry_youtube(row)
-            return
+            return self._retry_youtube(row, quiet=quiet)
         if not row.url:
-            self.notify(f"{row.name}: no source URL to retry", severity="warning")
-            return
+            if not quiet:
+                self.notify(f"{row.name}: no source URL to retry", severity="warning")
+            return False
         resolution = routing.resolve(row.url, row.name, self.cfg)
         options = cli.add_options(
             self.cfg,
@@ -575,9 +877,81 @@ class FirelinkApp(App):
         try:
             self.client.add_uri([row.url], options)
         except (Aria2Error, Aria2Unreachable) as exc:
-            self.notify(f"retry failed: {exc}", severity="error")
+            if not quiet:
+                self.notify(f"retry failed: {exc}", severity="error")
+            return False
+        cli.forget_result(self.client, row.gid)
+        if not quiet:
+            self.notify(f"retrying {row.name}")
+        return True
+
+    def action_retry(self) -> None:
+        if self.showing_completed:
+            self._download_again()
             return
-        self.notify(f"retrying {row.name}")
+        targets = [row for row in self._action_rows() if row.status == "error"]
+        if not targets:
+            return
+        if len(targets) == 1:
+            self._retry_row(targets[0])
+            self.table.clear_marks()
+            return
+        retried = sum(1 for row in targets if self._retry_row(row, quiet=True))
+        failed_count = len(targets) - retried
+        self.table.clear_marks()
+        if retried:
+            self.notify(f"retrying {retried} failed download{'' if retried == 1 else 's'}")
+        if failed_count:
+            self.notify(
+                f"could not retry {failed_count} download{'' if failed_count == 1 else 's'}",
+                severity="warning",
+            )
+
+    def action_retry_failed(self) -> None:
+        if self.showing_completed:
+            return
+        failed = [row for row in self.table.rows if row.status == "error"]
+        if not failed:
+            self.notify("no failed downloads to retry")
+            return
+        retried = sum(1 for row in failed if self._retry_row(row, quiet=True))
+        failed_count = len(failed) - retried
+        if retried:
+            self.notify(f"retrying {retried} failed download{'' if retried == 1 else 's'}")
+        if failed_count:
+            self.notify(
+                f"could not retry {failed_count} download{'' if failed_count == 1 else 's'}",
+                severity="warning",
+            )
+
+    def action_clear_failed(self) -> None:
+        if self.showing_completed:
+            return
+        failed = [row for row in self.table.rows if row.status == "error"]
+        if not failed:
+            self.notify("no failed downloads to clear")
+            return
+        yard = STATE_DIR / "yt"
+        cleared = 0
+        refused = 0
+        for row in failed:
+            if is_youtube_row(row):
+                ytjob.delete(yard, row.gid)
+                cleared += 1
+                continue
+            try:
+                self.client.remove_download_result(row.gid)
+                cleared += 1
+            except (Aria2Error, Aria2Unreachable):
+                refused += 1
+        self.table.clear_marks()
+        if cleared:
+            self.notify(f"cleared {cleared} failed download{'' if cleared == 1 else 's'}")
+        if refused:
+            self.notify(
+                f"could not clear {refused} failed download{'' if refused == 1 else 's'}",
+                severity="warning",
+            )
 
     def _chosen_at_start(self, gid: str) -> dict:
         """What `-d`, `-H` and `-c` set on the failed download. Rebuilding the
@@ -588,29 +962,62 @@ class FirelinkApp(App):
             return {}
         return {key: original[key] for key in ("dir", "header", "checksum") if original.get(key)}
 
-    def _retry_youtube(self, row) -> None:
-        job_file = STATE_DIR / "yt" / f"{row.gid}.json"
-        try:
-            job = ytjob.read(job_file)
-        except (OSError, ValueError):
-            self.notify(f"{row.name}: job record is gone", severity="warning")
-            return
-        job.update(status="queued", error="", done=0, speed=0, pid=0)
-        ytjob.save(STATE_DIR / "yt", job)
+    def _retry_youtube(self, row, quiet: bool = False) -> bool:
+        job = ytjob.update(
+            STATE_DIR / "yt",
+            row.gid,
+            {"status": "queued", "error": "", "done": 0, "speed": 0, "pid": 0},
+        )
+        if job is None:
+            if not quiet:
+                self.notify(f"{row.name}: job record is gone", severity="warning")
+            return False
         ytflow.spawn(job, STATE_DIR)
-        self.notify(f"retrying {Path(job['url']).name or job['url']}")
+        if not quiet:
+            self.notify(f"retrying {Path(job['url']).name or job['url']}")
+        return True
+
+    def _launch_path(self, cmd: list[str], verb: str) -> None:
+        if sys.platform == "darwin":
+            try:
+                done = subprocess.run(
+                    cmd,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError):
+                self.notify(f"could not {verb} file", severity="warning")
+                return
+            if done is not None and getattr(done, "returncode", 0):
+                err = (getattr(done, "stderr", "") or "").strip().splitlines()
+                detail = err[-1] if err else f"exit {done.returncode}"
+                self.notify(f"could not {verb} file: {detail}", severity="warning")
+            return
+        try:
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            self.notify(f"could not {verb} file", severity="warning")
 
     def action_open(self) -> None:
         path = self._selected_path()
         if path and path.exists():
-            subprocess.run(["open", str(path)], check=False)
+            self._launch_path(platform.open_command(path), "open")
         elif path:
             self.notify(f"{path.name} is not on disk", severity="warning")
 
     def action_reveal(self) -> None:
         path = self._selected_path()
         if path and path.exists():
-            subprocess.run(["open", "-R", str(path)], check=False)
+            self._launch_path(platform.reveal_command(path), "reveal")
         elif path:
             self.notify(f"{path.name} is not on disk", severity="warning")
 
@@ -624,6 +1031,8 @@ class FirelinkApp(App):
             self.completed.load(self.history_log, self.search_query, self.done_order)
         self.status.set_sort(self.sort_badge())
         self._repaint_search()
+        self.query_one("#body", VerticalScroll).scroll_to(y=0, animate=False)
+        self._scroll_to_cursor()
 
     def action_add(self) -> None:
         def queue(urls: list[str] | None) -> None:
@@ -644,10 +1053,10 @@ class FirelinkApp(App):
         """
         songs = [url for url in urls if spotify.is_spotify(url)]
         if songs:
-            urls = [url for url in urls if url not in songs]
-            self._add_spotify(songs)
-            if not urls:
-                return
+            rest = [url for url in urls if url not in songs]
+            after = (lambda: self._accept(rest)) if rest else None
+            self._add_spotify(songs, after=after)
+            return
         watches = [url for url in urls if ytdlp.handles(url)]
         direct = [url for url in urls if not ytdlp.handles(url)]
         if not direct:
@@ -661,17 +1070,42 @@ class FirelinkApp(App):
 
     def _add_youtube(self, urls: list[str]) -> None:
         if self.youtube_adder is not None:
-            self.notify("already asking about a YouTube download", severity="warning")
+            self.notify("already asking about a media download", severity="warning")
             return
-        adder = ytadd.YouTubeAdder(self, self.cfg, urls, state=STATE_DIR, spawn=ytflow.spawn)
+        if self._can_burn is None:
+            self._can_burn = ytjob.burn_in_available()
+        adder = ytadd.YouTubeAdder(
+            self,
+            self.cfg,
+            urls,
+            state=STATE_DIR,
+            spawn=ytflow.spawn,
+            can_burn=self._can_burn,
+            progress=lambda msg: self.notify(msg, timeout=2) if msg else None,
+        )
         self.youtube_adder = adder
         adder.start(self._youtube_added)
 
-    def _add_spotify(self, urls: list[str]) -> None:
+    def _add_spotify(
+        self, urls: list[str], after: Callable[[], None] | None = None
+    ) -> None:
         if self.spotify_adder is not None:
             self.notify("already asking about a Spotify download", severity="warning")
             return
-        adder = spotadd.SpotifyAdder(self, self.cfg, urls, state=STATE_DIR, spawn=ytflow.spawn)
+        self._after_spotify = after
+        self.notify("reading Spotify…", timeout=2)
+        adder = spotadd.SpotifyAdder(
+            self,
+            self.cfg,
+            urls,
+            state=STATE_DIR,
+            spawn=ytflow.spawn,
+            progress=lambda done, total: self.notify(
+                f"matched {done} of {total}…", timeout=2
+            )
+            if done in (1, total)
+            else None,
+        )
         self.spotify_adder = adder
         adder.start(self._spotify_added)
 
@@ -687,6 +1121,10 @@ class FirelinkApp(App):
             self.notify(f"queued {len(adder.queued)} from Spotify")
         if adder.skipped:
             self.notify(f"skipped {len(adder.skipped)} — no match found")
+        follow = self._after_spotify
+        self._after_spotify = None
+        if follow is not None and not adder.cancelled:
+            follow()
 
     def _youtube_added(self, adder) -> None:
         self.youtube_adder = None
@@ -723,7 +1161,31 @@ class FirelinkApp(App):
         directory = STATE_DIR / "yt"
         # Read once for the whole list rather than per job.
         held = set(ytqueue.claims(directory))
-        jobs = [ytjob.reap(directory, job, held) for job in ytjob.list_jobs(directory)]
+        raw_jobs: list[dict] = []
+        if directory.is_dir():
+            seen: set[str] = set()
+            for path in sorted(directory.glob("yt-*.json")):
+                key = str(path)
+                seen.add(key)
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                cached = self._yt_cache.get(key)
+                if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                    raw_jobs.append(dict(cached[2]))
+                    continue
+                try:
+                    job = ytjob.read(path)
+                except (OSError, ValueError):
+                    continue
+                self._yt_cache[key] = (st.st_mtime_ns, st.st_size, job)
+                raw_jobs.append(dict(job))
+            for stale in set(self._yt_cache) - seen:
+                del self._yt_cache[stale]
+        else:
+            self._yt_cache.clear()
+        jobs = [ytjob.reap(directory, job, held) for job in raw_jobs]
         return self._filter_jobs(
             [
                 job
@@ -736,17 +1198,29 @@ class FirelinkApp(App):
         return jobs
 
     def action_limit(self) -> None:
+        if self.showing_completed:
+            return
         row = self._selected()
         if row is None:
             return
         if is_youtube_row(row):
-            self.notify("speed limits reach aria2 only — a YouTube job has none to change")
+            self.notify("speed limits reach aria2 only — a yt-dlp job has none to change")
             return
+
+        current = self.cfg.limits.per_download
+        try:
+            current = self.client.get_option(row.gid).get("max-download-limit") or current
+        except (Aria2Error, Aria2Unreachable, AttributeError):
+            pass
 
         def apply(rate: str | None) -> None:
             if rate is None:
                 return
-            value = config.parse_rate(rate)
+            try:
+                value = config.valid_rate(rate)
+            except ValueError as exc:
+                self.notify(str(exc), severity="warning")
+                return
             changed = self.rpc(
                 f"could not set a limit on {row.name}",
                 lambda: self.client.change_option(row.gid, {"max-download-limit": value}),
@@ -754,7 +1228,7 @@ class FirelinkApp(App):
             if changed:
                 self.notify(f"{row.name}: limit {'off' if value == '0' else value}")
 
-        self.push_screen(SpeedLimitModal(self.cfg.limits.per_download), apply)
+        self.push_screen(SpeedLimitModal(current), apply)
 
     def action_delete(self) -> None:
         if self.showing_completed:
@@ -762,6 +1236,24 @@ class FirelinkApp(App):
             if record is not None:
                 self.deleting.delete_record(record, self._reload_completed)
             return
+        if self.table.selected_gids:
+            rows = self._action_rows()
+            if rows:
+                has_file = any(bool(r.path.name) and r.path.exists() for r in rows)
+                label = (
+                    rows[0].name or rows[0].gid
+                    if len(rows) == 1
+                    else f"{len(rows)} downloads"
+                )
+
+                def chosen(choice: str | None) -> None:
+                    if choice is None:
+                        return
+                    self.deleting.delete_rows(rows, choice)
+                    self.table.clear_marks()
+
+                self.push_screen(DeleteModal(label, has_file), chosen)
+                return
         row = self._selected()
         if row is not None:
             self.deleting.delete_row(row)

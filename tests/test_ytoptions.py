@@ -293,3 +293,13 @@ async def test_a_probe_landing_after_dismissal_does_not_crash():
         await pilot.press("enter")
         await pilot.pause()
         screen.apply_offer(VIDEO_OFFER)
+
+
+async def test_brackets_in_video_title_do_not_crash():
+    screen = YouTubeOptionsScreen("Clip [Official Video] [4K")
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is not None

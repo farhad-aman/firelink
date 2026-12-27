@@ -4,13 +4,13 @@ from pathlib import Path
 
 from .. import duplicates, history, instance, routing
 from ..config import STATE_DIR, Category
-from ..rpc import Aria2Error, Aria2Unreachable
 from ..format import human_bytes, human_duration, human_speed
+from ..rpc import Aria2Error, Aria2Unreachable
 from ..theme import glyph, select
 from .app import FirelinkApp
 from .modals import DuplicateModal
-from .queueing import in_flight
 from .picker import CancelAll, PickerScreen
+from .queueing import in_flight
 
 RUNNING = ("active", "waiting")
 
@@ -86,6 +86,10 @@ class PreviewApp(FirelinkApp):
         self.cancelled = False
         self.chosen: list[Path | None] = []
         self.decisions: list[str | None] = []
+        self.queue_started: float | None = None if self.pending else self.started
+
+    def _repaint_hint(self) -> None:
+        self.hint.update(PREVIEW_HINT)
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -141,36 +145,44 @@ class PreviewApp(FirelinkApp):
         directory = self.chosen[index] if index < len(self.chosen) else None
         return Path(directory or item.default_dir) / name
 
-    def _ask_duplicate(self, index: int) -> None:
+    def _ask_duplicate(
+        self,
+        index: int,
+        records: list[dict] | None = None,
+        flying: list[dict] | None = None,
+    ) -> None:
         """Runs after the picker, because only then is the destination known."""
-        if index >= len(self.pending):
-            self._start_queue()
-            return
-        item = self.pending[index]
-        collision = duplicates.detect(
-            item.url,
-            self._target_for(index),
-            history.tail(self.history_log, 200),
-            in_flight(self.client),
-        )
-        if collision is None:
-            self.decisions.append(None)
-            self._ask_duplicate(index + 1)
-            return
+        if records is None:
+            records = history.tail(self.history_log, 200)
+        if flying is None:
+            flying = in_flight(self.client)
+        while index < len(self.pending):
+            item = self.pending[index]
+            collision = duplicates.detect(
+                item.url,
+                self._target_for(index),
+                records,
+                flying,
+            )
+            if collision is not None:
+                def decided(choice: str | None, next_index: int = index + 1) -> None:
+                    if choice is None:
+                        self._cancel_picking()
+                        return
+                    self.decisions.append(choice)
+                    self._ask_duplicate(next_index, records=records, flying=flying)
 
-        def decided(choice: str | None) -> None:
-            if choice is None:
-                self._cancel_picking()
+                self.push_screen(
+                    DuplicateModal(item.filename, collision, human_bytes(collision.size)), decided
+                )
                 return
-            self.decisions.append(choice)
-            self._ask_duplicate(index + 1)
-
-        self.push_screen(
-            DuplicateModal(item.filename, collision, human_bytes(collision.size)), decided
-        )
+            self.decisions.append(None)
+            index += 1
+        self._start_queue()
 
     def _start_queue(self) -> None:
         self.picking = False
+        self.queue_started = time.monotonic()
         try:
             gids = self.queue(self.chosen, self.decisions) if self.queue else []
         except (Aria2Error, Aria2Unreachable) as exc:
@@ -197,6 +209,44 @@ class PreviewApp(FirelinkApp):
 
     def action_retry(self) -> None:
         return None
+
+    def action_settings(self) -> None:
+        return None
+
+    def action_search(self) -> None:
+        return None
+
+    def action_cycle_sort(self) -> None:
+        return None
+
+    def action_flip_sort(self) -> None:
+        return None
+
+    def action_clear_search(self) -> None:
+        return None
+
+    def action_help(self) -> None:
+        return None
+
+    def action_toggle_mark(self) -> None:
+        return None
+
+    def action_clear_marks(self) -> None:
+        return None
+
+    def action_clear_failed(self) -> None:
+        return None
+
+    def action_retry_failed(self) -> None:
+        return None
+
+    def action_inspect(self) -> None:
+        return None
+
+    async def action_quit(self) -> None:
+        if self.watch and not self.results and not self.cancelled and not self.failed:
+            self.results = self._collect_results()
+        self.exit()
 
     def _filter_items(self, items: list[dict]) -> list[dict]:
         return [item for item in items if item.get("gid") in self.watch]
@@ -239,11 +289,12 @@ class PreviewApp(FirelinkApp):
 
     def _collect_results(self) -> list[dict]:
         collected = []
-        elapsed = max(int(time.monotonic() - self.started), 0)
+        origin = self.queue_started if self.queue_started is not None else self.started
+        elapsed = max(int(time.monotonic() - origin), 0)
         for gid in self.watch:
             try:
                 raw = self.client.tell_status(gid)
-            except Exception:
+            except (Aria2Error, Aria2Unreachable):
                 continue
             files = raw.get("files") or [{}]
             collected.append(
@@ -285,6 +336,8 @@ def run_preview(
         app.run()
     finally:
         instance.release(where)
+    if getattr(app, "watch", None) and not app.results and not app.cancelled and not getattr(app, "failed", ""):
+        app.results = app._collect_results()
     icons = select(cfg).icons
     if getattr(app, "failed", ""):
         return [f"  {MARKS[icons]['fail']} {app.failed}"], True

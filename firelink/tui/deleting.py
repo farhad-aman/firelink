@@ -28,55 +28,83 @@ class Deleting:
     def jobs(self) -> Path:
         return self.state / "yt"
 
-    def delete_row(self, row) -> None:
+    def delete_row(self, row, on_done=None) -> None:
         if is_youtube_row(row):
-            self._delete_youtube(row)
+            self._delete_youtube(row, on_done=on_done)
         else:
-            self._delete_active(row)
+            self._delete_active(row, on_done=on_done)
 
-    def _delete_youtube(self, row) -> None:
-        job_file = self.jobs / f"{row.gid}.json"
+    def delete_rows(self, rows: list, choice: str) -> None:
+        removed = 0
+        failed = 0
+        for row in rows:
+            if is_youtube_row(row):
+                self._remove_youtube_now(row, choice)
+                removed += 1
+            elif self._remove_active_now(row, choice):
+                removed += 1
+            else:
+                failed += 1
+        if removed:
+            self.host.notify(
+                f"removed {removed} download{'' if removed == 1 else 's'}"
+                + (" and files" if choice == DISK else "")
+            )
+        if failed:
+            self.host.notify(
+                f"could not remove {failed} download{'' if failed == 1 else 's'}",
+                severity="warning",
+            )
+
+    def _remove_youtube_now(self, row, choice: str) -> None:
+        has_file = bool(row.path.name) and row.path.is_file()
+        ytjob.delete(self.jobs, row.gid)
+        if choice == DISK and has_file:
+            unlink_download(row.path)
+
+    def _remove_active_now(self, row, choice: str) -> bool:
+        try:
+            self.client.remove(row.gid)
+        except (Aria2Error, Aria2Unreachable):
+            try:
+                status = self.client.tell_status(row.gid).get("status", "")
+            except (Aria2Error, Aria2Unreachable):
+                return False
+            if status not in ("removed", "error", "complete"):
+                return False
+        if choice == DISK and row.path.name:
+            drop_source_torrent(self.client, row.gid)
+            self.host.run_worker(settle_then_unlink(self.client, row.gid, row.path))
+        else:
+            cli.forget_result(self.client, row.gid)
+        return True
+
+    def _delete_youtube(self, row, on_done=None) -> None:
         has_file = bool(row.path.name) and row.path.is_file()
 
         def chosen(choice: str | None) -> None:
             if choice is None:
                 return
-            for job in ytjob.list_jobs(self.jobs):
-                if job.get("id") != row.gid:
-                    continue
-                if ytjob.running(job.get("pid", 0)):
-                    ytjob.stop(job)
-                # Fragments sit outside the destination folder, so deleting the
-                # record is the last chance anything has to notice them.
-                ytjob.clean_scratch(self.jobs, job)
-            job_file.unlink(missing_ok=True)
-            job_file.with_suffix(".log").unlink(missing_ok=True)
-            if choice == DISK and has_file:
-                unlink_download(row.path)
+            self._remove_youtube_now(row, choice)
+            if on_done is not None:
+                on_done()
             self.host.notify(f"removed {row.name or row.gid}")
 
         self.host.push_screen(DeleteModal(row.name or row.gid, has_file), chosen)
 
-    def _delete_active(self, row) -> None:
+    def _delete_active(self, row, on_done=None) -> None:
         has_file = bool(row.path.name) and row.path.exists()
 
         def chosen(choice: str | None) -> None:
             if choice is None:
                 return
-            try:
-                self.client.remove(row.gid)
-            except (Aria2Error, Aria2Unreachable):
-                pass
-            if choice == DISK and row.path.name:
-                # Before the removal takes the gid's status with it: the
-                # .torrent it was started from is only findable through that.
-                drop_source_torrent(self.client, row.gid)
-                self.host.run_worker(settle_then_unlink(self.client, row.gid, row.path))
+            ok = self._remove_active_now(row, choice)
+            if on_done is not None:
+                on_done()
+            if not ok:
+                self.host.notify(f"could not remove {row.name or row.gid}", severity="warning")
+            elif choice == DISK and row.path.name:
                 self.host.notify(f"deleted {row.name}")
-            else:
-                # Deleting the file waits for aria2 to let go of it, and the
-                # result cannot be forgotten until then.
-                cli.forget_result(self.client, row.gid)
 
         self.host.push_screen(DeleteModal(row.name or row.gid, has_file), chosen)
 

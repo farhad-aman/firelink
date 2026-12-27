@@ -393,3 +393,20 @@ def test_a_long_list_is_not_redrawn_by_the_animation_tick(monkeypatch):
     table.rows = _rows(3)
     table.animate()
     assert drawn == [1]
+
+
+def test_animate_skips_when_empty_or_no_waiting_rows(monkeypatch):
+    from firelink.theme import THEMES
+    from firelink.tui.table import DownloadTable
+
+    table = DownloadTable(THEMES["aurora"])
+    drawn = []
+    monkeypatch.setattr(table, "refresh_view", lambda: drawn.append(1))
+    table.animate()
+    assert drawn == []
+    table.rows = [type("R", (), {"status": "active"})(), type("R", (), {"status": "paused"})()]
+    table.animate()
+    assert drawn == []
+    table.rows.append(type("R", (), {"status": "waiting"})())
+    table.animate()
+    assert drawn == [1]

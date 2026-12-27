@@ -1,12 +1,16 @@
 from pathlib import Path
 
 from textual.app import App
+from textual.containers import VerticalScroll
+from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from .. import instance, ytjob, ytqueue
 from ..config import STATE_DIR, Config
 from ..format import human_bytes
 from ..theme import glyph, select
+from .chrome import CSS as APP_CSS
+from .chrome import css_variables
 from .table import DownloadTable, row_from_job
 from .ytadd import YouTubeAdder, label_for
 
@@ -23,12 +27,7 @@ def spawn(job: dict, state: Path | None = None, cap: int = 0) -> bool:
     Returns whether it started. A cap of 0 means start it regardless, which is
     what a retry or a resume wants: you asked for that one, now.
     """
-    where = state or STATE_DIR
-    if cap:
-        return ytqueue.launch(job, where, cap)
-    ytqueue.hold_slot(where / "yt", job["id"])
-    ytqueue.spawn(job, where)
-    return True
+    return ytqueue.start(job, state=state, cap=cap)
 
 
 def resume(job: dict, state: Path | None = None) -> None:
@@ -41,22 +40,21 @@ def resume(job: dict, state: Path | None = None) -> None:
 class YouTubeSetupApp(App):
     """Asks what to download, then where to put it, one video at a time."""
 
-    CSS = """
-    Screen { align: center middle; }
-    YouTubeOptionsScreen, PickerScreen, DuplicateModal, ConfirmModal,
-    PlaylistScreen, MatchScreen { align: center middle; }
-    #yt-box, #picker-box, #duplicate-box, #confirm-box, #playlist-box, #match-box {
-        width: 76; padding: 1 2; border: round $accent; background: $surface;
-    }
-    #confirm-box Button { width: 100%; margin-top: 1; }
-    #yt-head, #duplicate-head, #playlist-head, #match-head { text-style: bold; }
-    #yt-list, #picker-list, #picker-error, #duplicate-detail, #playlist-detail,
-    #match-list { height: auto; }
-    #duplicate-box Button, #playlist-box Button { width: 100%; margin-top: 1; }
-    #add-hint, #limit-hint, #delete-hint, #duplicate-hint, #confirm-hint, #match-hint {
-        height: 1; padding-top: 1; text-style: dim;
-    }
-    """
+    CSS = APP_CSS + "\n#yt-status { height: auto; padding: 1 2; color: $firelink-text; }\n"
+    BINDINGS = [("escape", "cancel", "cancel"), ("q", "cancel", "cancel")]
+
+    def get_css_variables(self) -> dict[str, str]:
+        from .. import theme
+
+        chosen = getattr(self, "theme_data", None) or theme.THEMES[theme.DEFAULT]
+        return {**super().get_css_variables(), **css_variables(chosen)}
+
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        return not isinstance(self.screen, ModalScreen)
+
+    def action_cancel(self) -> None:
+        self.cancelled = True
+        self.exit()
 
     def __init__(self, cfg: Config, urls: list[str], proxy: bool = False):
         super().__init__()
@@ -68,10 +66,19 @@ class YouTubeSetupApp(App):
         self.skipped: list[dict] = []
         self.cancelled = False
         self.failed = ""
-        self.adder = YouTubeAdder(self, cfg, urls, proxy, spawn=spawn)
+        self.adder = YouTubeAdder(self, cfg, urls, proxy, spawn=spawn, progress=self._say)
+
+    def compose(self):
+        yield Static("  fetching media info…  (esc to cancel)", id="yt-status", markup=False)
 
     def on_mount(self) -> None:
+        self.refresh_css()
         self.adder.start(self._finished)
+
+    def _say(self, message: str) -> None:
+        found = self.query("#yt-status")
+        if found:
+            found.first(Static).update(f"  {message}  (esc to cancel)" if message else "")
 
     def _finished(self, adder: YouTubeAdder) -> None:
         self.queued = adder.queued
@@ -81,7 +88,7 @@ class YouTubeSetupApp(App):
         self.exit()
 
 
-CHECKING = "  asking YouTube what this is…"
+CHECKING = "  probing media info…"
 SETTLED = ("complete", "error", "cancelled")
 WATCH_HINT = "^C detach — the download keeps going    d delete in `firelink`"
 
@@ -95,11 +102,12 @@ class YouTubeWatchApp(App):
 
     CSS = """
     Screen { layout: vertical; }
-    #yt-watch { height: 1fr; padding: 0 1; }
-    #yt-watch-hint { dock: bottom; height: 1; padding: 0 1; }
+    #yt-watch-body { height: 1fr; padding: 0 1; }
+    #yt-watch-hint { dock: bottom; height: 1; padding: 0 1; color: $firelink-dim; }
     """
 
     BINDINGS = [("q", "quit", "quit")]
+    QUEUE_SWEEP = 5.0
 
     def __init__(self, cfg: Config, ids: list[str], state: Path | None = None):
         super().__init__()
@@ -109,25 +117,50 @@ class YouTubeWatchApp(App):
         self.theme_data = select(cfg)
         self.table = DownloadTable(self.theme_data, id="yt-watch")
         self.finished: list[dict] = []
+        self._seen_any = False
+
+    def get_css_variables(self) -> dict[str, str]:
+        from .. import theme
+
+        chosen = getattr(self, "theme_data", None) or theme.THEMES[theme.DEFAULT]
+        return {**super().get_css_variables(), **css_variables(chosen)}
 
     def compose(self):
-        yield self.table
+        with VerticalScroll(id="yt-watch-body", can_focus=False):
+            yield self.table
         yield Static(WATCH_HINT, id="yt-watch-hint")
 
     def on_mount(self) -> None:
+        self.refresh_css()
         self.set_interval(0.5, self.poll)
         self.set_interval(0.1, self.table.animate)
+        self.set_interval(self.QUEUE_SWEEP, self._schedule_fill)
         self.call_after_refresh(self.poll)
+
+    def _schedule_fill(self) -> None:
+        self.run_worker(self._fill_queue, thread=True, exclusive=True, group="fill")
+
+    def _fill_queue(self) -> None:
+        try:
+            ytqueue.fill(self.jobs.parent, self.cfg.general.max_concurrent)
+        except OSError:
+            pass
 
     def poll(self) -> None:
         held = set(ytqueue.claims(self.jobs))
-        mine = [
-            ytjob.reap(self.jobs, j, held)
-            for j in ytjob.list_jobs(self.jobs)
-            if j.get("id") in self.ids
-        ]
+        mine = []
+        for job_id in sorted(self.ids):
+            try:
+                job = ytjob.read(self.jobs / f"{job_id}.json")
+            except (OSError, ValueError):
+                continue
+            mine.append(ytjob.reap(self.jobs, job, held))
+        if mine:
+            self._seen_any = True
         self.table.set_rows([row_from_job(job, self.cfg) for job in mine])
-        if mine and all(job.get("status") in SETTLED for job in mine):
+        if (mine and all(job.get("status") in SETTLED for job in mine)) or (
+            self._seen_any and not mine
+        ):
             self.finished = mine
             self.exit()
 

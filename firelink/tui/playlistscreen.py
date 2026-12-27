@@ -55,6 +55,9 @@ class PlaylistScreen(ModalScreen[list[int] | None]):
     def newest_indices(self) -> list[int]:
         return list(range(min(self.newest, self.count)))
 
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        return not (action == "submit" and isinstance(self.focused, Button))
+
     def compose(self) -> ComposeResult:
         with Vertical(id="playlist-box"):
             yield Label("Download a whole collection?", id="playlist-head")

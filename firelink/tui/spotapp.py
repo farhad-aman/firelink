@@ -1,11 +1,14 @@
 from pathlib import Path
 
 from textual.app import App
+from textual.screen import ModalScreen
 from textual.widgets import Static
 
-from .. import instance, spotflow
+from .. import instance, spotflow, theme
 from ..config import STATE_DIR, Config
 from ..theme import glyph, select
+from .chrome import CSS as APP_CSS
+from .chrome import css_variables
 from .spotadd import SpotifyAdder
 from .ytflow import watch
 
@@ -13,15 +16,19 @@ from .ytflow import watch
 class SpotifySetupApp(App):
     """Asks what a Spotify link holds, then queues it, one link at a time."""
 
-    CSS = """
-    Screen { align: center middle; }
-    MatchScreen { align: center middle; }
-    #match-box { width: 76; padding: 1 2; border: round $accent; background: $surface; }
-    #match-head { text-style: bold; }
-    #match-list { height: auto; }
-    #match-hint { height: 1; padding-top: 1; text-style: dim; }
-    #spot-status { height: auto; padding: 1 2; }
-    """
+    CSS = APP_CSS + "\n#spot-status { height: auto; padding: 1 2; color: $firelink-text; }\n"
+    BINDINGS = [("escape", "cancel", "cancel"), ("q", "cancel", "cancel")]
+
+    def get_css_variables(self) -> dict[str, str]:
+        chosen = getattr(self, "theme_data", None) or theme.THEMES[theme.DEFAULT]
+        return {**super().get_css_variables(), **css_variables(chosen)}
+
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        return not isinstance(self.screen, ModalScreen)
+
+    def action_cancel(self) -> None:
+        self.cancelled = True
+        self.exit()
 
     def __init__(self, cfg: Config, urls: list[str], state: Path | None = None):
         super().__init__()
@@ -42,6 +49,7 @@ class SpotifySetupApp(App):
         yield Static("  reading Spotify…", id="spot-status")
 
     def on_mount(self) -> None:
+        self.refresh_css()
         self.adder.start(self._finished)
 
     def _say(self, done: int, total: int) -> None:

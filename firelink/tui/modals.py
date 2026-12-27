@@ -2,19 +2,22 @@ import subprocess
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static, TextArea
 
-from .. import duplicates
+from .. import duplicates, platform
 
 SCHEMES = ("http://", "https://", "ftp://", "magnet:")
 
 
 def clipboard_text() -> str:
+    cmd = platform.clipboard_read_command()
+    if cmd is None:
+        return ""
     try:
         value = subprocess.run(
-            ["pbpaste"], capture_output=True, text=True, check=False, timeout=2
+            cmd, capture_output=True, text=True, check=False, timeout=2
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -24,9 +27,18 @@ def clipboard_text() -> str:
 def write_clipboard(text: str) -> bool:
     if not text:
         return False
+    cmd = platform.clipboard_write_command()
+    if cmd is None:
+        return False
     try:
         done = subprocess.run(
-            ["pbcopy"], input=text, text=True, capture_output=True, check=False, timeout=2
+            cmd,
+            input=text,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=2,
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -147,7 +159,7 @@ class DeleteModal(ArrowKeys, ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="delete-box"):
-            yield Label(f"Delete {self.label}?")
+            yield Label(f"Delete {self.label}?", markup=False)
             yield Button("Remove from list only  (l)", id="list")
             if self.has_file:
                 yield Button("Delete file from disk too  (d)", variant="error", id="disk")
@@ -210,8 +222,8 @@ class DuplicateModal(ArrowKeys, ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="duplicate-box"):
-            yield Label(self.headline, id="duplicate-head")
-            yield Label(self.detail, id="duplicate-detail")
+            yield Label(self.headline, id="duplicate-head", markup=False)
+            yield Label(self.detail, id="duplicate-detail", markup=False)
             for choice in self.collision.choices:
                 yield self._button(choice)
             yield Button("Cancel  (esc)", id="cancel")
@@ -261,7 +273,7 @@ class ConfirmModal(ArrowKeys, ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box"):
-            yield Label(self.question)
+            yield Label(self.question, markup=False)
             yield Button("Yes", variant="error", id="yes")
             yield Button("No", id="no")
             yield Static(MOVE_HINT, id="confirm-hint")
@@ -271,3 +283,131 @@ class ConfirmModal(ArrowKeys, ModalScreen[bool]):
 
     def action_dismiss_false(self) -> None:
         self.dismiss(False)
+
+
+HELP_TEXT = """Active queue
+  a              add URL(s) (prefilled from clipboard)
+  space          pause / resume selected (or marked rows)
+  v / V          toggle mark on row / clear all marks
+  d              delete from list, or disk too
+  r              retry selected failed download(s)
+  X / E          clear all failed / retry all failed
+  J / K          move download down / up in queue
+  p / u          pause all / resume all
+  l              per-download speed limit (aria2 only)
+  enter          expand / collapse inline row detail
+  i              open full details inspector
+
+Completed
+  enter / i      open full details inspector
+  r              download again
+  d              remove from history, or disk too
+
+Both tabs
+  o / f          open file / reveal in file manager
+  y / Y          copy source URL / copy file path
+  /  /  esc      search by name / clear search or marks
+  S / R          cycle sort field / reverse sort order
+  j / k / ↑ / ↓  move cursor
+  g / G          jump to top / bottom
+  PgUp / PgDn    scroll by page
+  tab            switch Active / Completed
+  s              settings
+  ? / F1         this help screen
+  q              quit (downloads keep running)"""
+
+
+class HelpModal(ModalScreen[None]):
+    BINDINGS = [
+        ("escape", "dismiss_none", "close"),
+        ("q", "dismiss_none", "close"),
+        ("question_mark", "dismiss_none", "close"),
+        ("f1", "dismiss_none", "close"),
+        ("down", "scroll_down", "down"),
+        ("up", "scroll_up", "up"),
+        ("j", "scroll_down", "down"),
+        ("k", "scroll_up", "up"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="help-box"):
+            yield Static("Keybindings", id="help-head", markup=False)
+            with VerticalScroll(id="help-scroll", can_focus=False):
+                yield Static(HELP_TEXT, id="help-body", markup=False)
+            yield Static("↑↓ scroll    esc / q / ? close", id="help-hint", markup=False)
+
+    def action_scroll_down(self) -> None:
+        self.query_one("#help-scroll", VerticalScroll).scroll_down(animate=False)
+
+    def action_scroll_up(self) -> None:
+        self.query_one("#help-scroll", VerticalScroll).scroll_up(animate=False)
+
+    def action_dismiss_none(self) -> None:
+        self.dismiss(None)
+
+
+class DetailModal(ModalScreen[None]):
+    BINDINGS = [
+        ("escape", "dismiss_none", "close"),
+        ("q", "dismiss_none", "close"),
+        ("enter", "dismiss_none", "close"),
+        ("y", "copy_url", "copy url"),
+        ("Y", "copy_path", "copy path"),
+        ("down", "scroll_down", "down"),
+        ("up", "scroll_up", "up"),
+        ("j", "scroll_down", "down"),
+        ("k", "scroll_up", "up"),
+    ]
+
+    def __init__(
+        self, title: str, fields: list[tuple[str, str]], url: str = "", path: str = ""
+    ):
+        super().__init__()
+        self.title_text = title
+        self.fields = list(fields)
+        self.url = url
+        self.path = path
+
+    def compose(self) -> ComposeResult:
+        width = max((len(label) for label, _ in self.fields), default=0)
+        lines = [
+            f"{label:<{width}}  {value}"
+            for label, value in self.fields
+            if value != ""
+        ]
+        with Vertical(id="detail-box"):
+            yield Static(self.title_text, id="detail-head", markup=False)
+            with VerticalScroll(id="detail-scroll", can_focus=False):
+                yield Static("\n".join(lines), id="detail-body", markup=False)
+            yield Static(
+                "y copy url    Y copy path    ↑↓ scroll    esc close",
+                id="detail-hint",
+                markup=False,
+            )
+
+    def action_copy_url(self) -> None:
+        if not self.url:
+            self.app.notify("no URL to copy", severity="warning")
+            return
+        if write_clipboard(self.url):
+            self.app.notify("copied URL")
+        else:
+            self.app.notify("could not reach the clipboard", severity="error")
+
+    def action_copy_path(self) -> None:
+        if not self.path:
+            self.app.notify("no path to copy", severity="warning")
+            return
+        if write_clipboard(self.path):
+            self.app.notify("copied path")
+        else:
+            self.app.notify("could not reach the clipboard", severity="error")
+
+    def action_scroll_down(self) -> None:
+        self.query_one("#detail-scroll", VerticalScroll).scroll_down(animate=False)
+
+    def action_scroll_up(self) -> None:
+        self.query_one("#detail-scroll", VerticalScroll).scroll_up(animate=False)
+
+    def action_dismiss_none(self) -> None:
+        self.dismiss(None)

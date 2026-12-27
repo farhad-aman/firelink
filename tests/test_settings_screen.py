@@ -596,3 +596,83 @@ async def test_a_long_proxy_list_scrolls_with_the_cursor_and_keeps_the_hint(cfg)
         assert "more above" in screen.body
         assert "URL" in screen.body
         assert len(screen.body.splitlines()) <= 24 - 8
+
+
+async def test_typing_a_d_u_works_in_proxy_editor(cfg):
+    screen = ProxyScreen(proxied(cfg))
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        for ch in "adu.com":
+            await pilot.press(ch)
+        await pilot.pause()
+        assert screen.query_one("#settings-input", Input).value == "adu.com"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "adu.com" in screen.domains
+
+
+async def test_left_right_arrows_move_cursor_while_editing_form(cfg):
+    from firelink import settings as settings_module
+
+    screen = FormScreen("General", settings_module.GENERAL, cfg)
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("down", "down", "enter")
+        await pilot.pause()
+        assert screen.editing is True
+        box = screen.query_one("#settings-input", Input)
+        box.value = "abc"
+        box.cursor_position = 3
+        await pilot.press("left")
+        await pilot.pause()
+        assert box.cursor_position == 2
+        await pilot.press("right")
+        await pilot.pause()
+        assert box.cursor_position == 3
+
+
+async def test_brackets_in_proxy_domains_do_not_crash(cfg):
+    screen = ProxyScreen(proxied(cfg, ("[broken", "a[b]c")))
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert "[broken" in screen.body
+
+
+async def test_client_secret_is_masked_in_form_screen(cfg):
+    from firelink import settings as settings_module
+
+    secret_cfg = config.replace(cfg, spotify_secret="super-secret-value")
+    screen = FormScreen("Spotify", settings_module.SPOTIFY, secret_cfg)
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert "super-secret-value" not in screen.body
+        assert "••••" in screen.body
+
+
+async def test_domains_screen_adds_and_saves_rules(cfg):
+    from firelink.tui.settings import DomainsScreen
+
+    screen = DomainsScreen(cfg)
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        screen.add_rule("example.com | docs")
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+    assert app.result[("domains",)]["example.com"] == "docs"
+
+
+async def test_headers_screen_allows_pipe_in_value(cfg):
+    screen = HeadersScreen(cfg)
+    app = Host(screen)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        screen.add_rule("e.com | X-Token | a|b|c")
+        await pilot.pause()
+        assert ("e.com", "X-Token", "a|b|c") in screen.rules
