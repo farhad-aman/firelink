@@ -59,7 +59,7 @@ def resolve(
                 error = f"throttled by YouTube: {exc}"
                 if attempt < RETRIES:
                     time.sleep(backoff)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # One bad track never stops the rest of the playlist.
                 error = str(exc) or type(exc).__name__
                 break

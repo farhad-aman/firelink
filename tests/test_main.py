@@ -386,3 +386,60 @@ def test_doctor_runs_without_starting_a_daemon(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(doctor, "run_checks", lambda cfg, state, path: [doctor.Check("aria2", "ok", "1.37.0")])
     assert entry.main(["doctor"]) == 0
     assert "aria2" in capsys.readouterr().out
+
+
+def test_ls_and_kill_do_not_start_a_daemon(monkeypatch, tmp_path, capsys):
+    from firelink import daemon
+
+    monkeypatch.setattr(entry, "CONFIG_FILE", tmp_path / "config.toml")
+    monkeypatch.setattr(entry.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(daemon, "connect_if_running", lambda *a, **k: None)
+    monkeypatch.setattr(daemon, "ensure_running", lambda *a, **k: pytest.fail("started a daemon"))
+    assert entry.main(["ls"]) == 0
+    assert entry.main(["kill"]) == 0
+    assert "not running" in capsys.readouterr().out
+
+
+def test_header_with_newline_is_rejected(capsys):
+    assert entry.main(["-H", "X-Bad: 1\r\nX-Evil: 2", "https://e.com/a.iso"]) == 1
+    assert "newlines" in capsys.readouterr().err
+
+
+def test_importing_main_does_not_load_textual_or_ytdlp():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, firelink.__main__; "
+        "assert 'textual' not in sys.modules; "
+        "assert 'yt_dlp' not in sys.modules"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+
+
+def test_yt_cli_commands_pause_resume_rm_without_starting_daemon(tmp_path, monkeypatch):
+    from firelink import daemon, youtube, ytjob, ytqueue
+
+    monkeypatch.setattr(entry.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(daemon, "ensure_running", lambda *a, **k: pytest.fail("started a daemon"))
+    yard = tmp_path / "yt"
+    job = ytjob.new_job("https://youtu.be/abc", tmp_path / "dest", youtube.DEFAULTS)
+    job.update(status="active", pid=0)
+    ytjob.save(yard, job)
+    ytqueue.hold_slot(yard, job["id"])
+
+    assert entry.main(["pause", job["id"]]) == 0
+    assert ytjob.read(yard / f"{job['id']}.json")["status"] == "paused"
+
+    started = []
+    monkeypatch.setattr(ytqueue, "spawn", lambda j, s: started.append((j["id"], s)))
+    assert entry.main(["resume", job["id"]]) == 0
+    assert started == [(job["id"], tmp_path)]
+
+    assert entry.main(["rm", job["id"]]) == 0
+    assert not (yard / f"{job['id']}.json").exists()
+    assert ytqueue.claims(yard) == []
+
+    assert entry.main(["rm", "yt-missing"]) == 1
+    assert entry.main(["rm", "yt-../evil"]) == 1

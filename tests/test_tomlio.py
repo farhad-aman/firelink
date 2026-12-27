@@ -112,3 +112,23 @@ def test_apply_writes_every_change_at_once(tmp_path):
     text = path.read_text()
     assert 'theme = "ember"' in text
     assert "splits = 8" in text
+
+
+def test_write_preserves_0600_mode(tmp_path):
+    import stat
+
+    path = config(tmp_path)
+    path.chmod(0o600)
+    doc = tomlio.read(path)
+    tomlio.set_value(doc, ("general", "theme"), "ember")
+    tomlio.write(path, doc)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_write_default_creates_0600_file(tmp_path):
+    import stat
+    from firelink import config as config_module
+
+    path = tmp_path / "cfg" / "config.toml"
+    config_module.write_default(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

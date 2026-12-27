@@ -449,3 +449,54 @@ def test_an_update_keeps_fields_it_was_not_given(tmp_path):
     ytjob.save(tmp_path, dict(made, status="paused"))
     merged = ytjob.update(tmp_path, made["id"], {"done": 10})
     assert merged["status"] == "paused" and merged["done"] == 10
+
+
+def test_command_applies_limits_headers_and_falls_back_without_aria2(tmp_path, monkeypatch):
+    import stat
+
+    from firelink import config
+
+    base = config.defaults()
+    cfg = config.replace(
+        base,
+        limits=config.replace(base.limits, connections=8, splits=4, min_split="2M", per_download="1M"),
+        headers={"youtu.be": {"X-Test": "1", "Authorization": "Bearer secret"}},
+    )
+    job = ytjob.new_job("https://youtu.be/x", tmp_path, youtube.DEFAULTS, headers=["Cookie: sid=abc"])
+
+    monkeypatch.setattr(ytjob.shutil, "which", lambda name: "/usr/bin/aria2c")
+    argv = ytjob.command(job, tmp_path, cfg=cfg, rate_limit="500K")
+    args_val = argv[argv.index("--downloader-args") + 1]
+    assert "-x8 -s4 -k2M" in args_val
+    assert "--max-download-limit=500K" in args_val
+    assert "--add-header" not in argv
+    assert "sid=abc" not in " ".join(argv)
+    assert "Bearer secret" not in " ".join(argv)
+    conf_path = Path(argv[argv.index("--config-locations") + 1])
+    assert conf_path.is_file()
+    assert stat.S_IMODE(conf_path.stat().st_mode) == 0o600
+    conf_text = conf_path.read_text()
+    assert "X-Test: 1" in conf_text
+    assert "Cookie: sid=abc" in conf_text
+
+    monkeypatch.setattr(ytjob.shutil, "which", lambda name: None)
+    fallback = ytjob.command(job, tmp_path, cfg=cfg, rate_limit="500K")
+    assert "--downloader" not in fallback
+    assert "--limit-rate" in fallback and "500K" in fallback
+
+
+def test_delete_cleans_artifacts_and_releases_claim(tmp_path):
+    from firelink import ytqueue
+
+    job = ytjob.new_job("https://youtu.be/x", tmp_path / "dest", youtube.DEFAULTS)
+    path = ytjob.save(tmp_path, job)
+    path.with_suffix(".log").write_text("log")
+    ytjob.headers_conf(tmp_path, job).write_text("--add-header 'Cookie: a=1'\n")
+    ytqueue.hold_slot(tmp_path, job["id"])
+
+    assert ytjob.delete(tmp_path, job["id"]) is True
+    assert not path.exists()
+    assert not path.with_suffix(".log").exists()
+    assert not ytjob.headers_conf(tmp_path, job).exists()
+    assert ytqueue.claims(tmp_path) == []
+    assert ytjob.delete(tmp_path, "../yt-evil") is False

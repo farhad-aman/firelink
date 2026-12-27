@@ -212,3 +212,21 @@ def test_the_preview_map_has_no_entries_for_fields_that_are_not_live():
     }
     for path in settings.LIVE:
         assert fields[path].live, f"{path} previews but is not marked live"
+
+
+def test_connections_over_16_is_rejected():
+    with pytest.raises(settings.Invalid, match="16"):
+        settings.parse(field(path=("limits", "connections")), "17")
+
+
+def test_per_download_zero_reads_as_off():
+    base = config.defaults()
+    cfg = config.replace(base, limits=config.replace(base.limits, per_download="0"))
+    entry = field(path=("limits", "per_download"), kind="rate")
+    assert settings.current(cfg, entry) == "off"
+
+
+def test_path_validation_does_not_create_missing_directory(tmp_path):
+    target = tmp_path / "not-created-yet" / "sub"
+    settings.parse(field(kind="path"), str(target))
+    assert not target.exists()

@@ -1,3 +1,4 @@
+import os
 import re
 import sys
 import tomllib
@@ -416,5 +417,7 @@ hue  = "#7f8fa6"
 
 
 def write_default(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(DEFAULT_TOML)
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(DEFAULT_TOML)

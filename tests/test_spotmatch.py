@@ -164,3 +164,22 @@ def test_a_genuine_absence_of_results_is_not_a_throttle(monkeypatch):
 
     monkeypatch.setattr(spotmatch.subprocess, "run", lambda *a, **k: Done())
     assert spotmatch.find(ASTLEY) == []
+
+
+def test_unrelated_topic_channel_is_not_confident():
+    got = spotmatch.score(ASTLEY, candidate("Never Gonna Give You Up", "Random Guy - Topic", 214))
+    assert got is not None and got.confident is False
+
+
+def test_wrong_title_on_official_channel_is_not_confident():
+    got = spotmatch.score(ASTLEY, candidate("Completely Different Song", "Rick Astley - Topic", 214))
+    assert got is not None and got.confident is False
+
+
+def test_non_ascii_title_words_score_overlap():
+    fa_track = Track(title="سلام دنیا", artists=("خواننده",), duration=200)
+    match = spotmatch.score(fa_track, candidate("سلام دنیا", "خواننده - Topic", 200))
+    miss = spotmatch.score(fa_track, candidate("آهنگ دیگر", "خواننده - Topic", 200))
+    assert match is not None and match.confident is True
+    assert miss is not None and miss.confident is False
+    assert match.points > miss.points

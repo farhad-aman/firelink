@@ -1,7 +1,10 @@
+import stat
 from pathlib import Path
 
 import tomlkit
 from tomlkit.exceptions import ParseError
+
+from .filelock import atomic_write
 
 
 class BrokenConfig(Exception):
@@ -40,9 +43,8 @@ def drop(doc, path: tuple[str, ...]) -> None:
 
 
 def write(path: Path, doc) -> None:
-    staging = path.with_suffix(path.suffix + ".writing")
-    staging.write_text(tomlkit.dumps(doc), encoding="utf-8")
-    staging.replace(path)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    atomic_write(path, tomlkit.dumps(doc), mode=mode)
 
 
 def apply(path: Path, changes: dict[tuple[str, ...], object]) -> None:

@@ -158,16 +158,15 @@ def test_a_stale_lock_does_not_wedge_the_queue(state):
     directory = state / "yt"
     stale = directory / ytqueue.LOCK
     stale.write_text("1")
-    old = time.time() - ytqueue.STALE_LOCK - 1
-    import os
-
-    os.utime(stale, (old, old))
     assert ytqueue.take_slot(directory, "yt-a", cap=1) is True
 
 
 def test_the_lock_is_not_left_behind(state):
+    import fcntl
+
     ytqueue.take_slot(state / "yt", "yt-a", cap=1)
-    assert not (state / "yt" / ytqueue.LOCK).exists()
+    with open(state / "yt" / ytqueue.LOCK, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def stale_claim(directory, job_id, pid="999999"):

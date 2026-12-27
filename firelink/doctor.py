@@ -1,5 +1,7 @@
 import datetime
+import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -8,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config, daemon, install, theme, ytdlp, ytjob
+from . import browser, config, daemon, install, theme, ytdlp, ytjob
 
 YTDLP_STALE_DAYS = 60
 
@@ -154,6 +156,75 @@ def check_strays(found: list[tuple[int, int]]) -> Check:
     return Check("strays", "ok", "none")
 
 
+def _shim_target(shim: Path) -> str:
+    try:
+        lines = shim.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("exec "):
+            try:
+                parts = shlex.split(stripped)
+            except ValueError:
+                return ""
+            return parts[1] if len(parts) > 1 else ""
+    return ""
+
+
+def check_browser(found: list[str], share: Path | None = None) -> Check:
+    if not found:
+        return Check("browser", "ok", "not connected — optional: `firelink browser install`")
+    if share is not None:
+        shim = share / "browser-host"
+        if not shim.is_file() or not os.access(shim, os.X_OK):
+            return Check(
+                "browser",
+                "warn",
+                f"connected ({', '.join(found)}) but host shim is missing or not executable",
+                "firelink browser install",
+            )
+        target = _shim_target(shim)
+        if not target or not Path(target).exists():
+            return Check(
+                "browser",
+                "warn",
+                f"host shim points to missing binary: {target or '(unknown)'}",
+                "firelink browser install",
+            )
+        installed_manifest = share / "browser-extension" / "manifest.json"
+        if not installed_manifest.is_file():
+            return Check(
+                "browser",
+                "warn",
+                "browser extension folder is missing",
+                "firelink browser install",
+            )
+        try:
+            installed_ver = json.loads(installed_manifest.read_text(encoding="utf-8")).get("version", "")
+        except (OSError, json.JSONDecodeError) as exc:
+            return Check(
+                "browser",
+                "warn",
+                f"installed extension manifest is unreadable: {exc}",
+                "firelink browser install",
+            )
+        try:
+            bundled_ver = json.loads(
+                (browser.extension_source() / "manifest.json").read_text(encoding="utf-8")
+            ).get("version", "")
+        except (OSError, json.JSONDecodeError):
+            bundled_ver = ""
+        if bundled_ver and installed_ver != bundled_ver:
+            return Check(
+                "browser",
+                "warn",
+                f"extension copy is {installed_ver or 'unknown'}, bundled is {bundled_ver}",
+                "firelink browser install",
+            )
+    return Check("browser", "ok", f"connected: {', '.join(found)}")
+
+
 def _installs() -> list[str]:
     seen: list[str] = []
     for folder in os.get_exec_path():
@@ -187,6 +258,7 @@ def run_checks(cfg: config.Config, state: Path, config_file: Path) -> list[Check
         check_daemon(daemon.port_status(daemon.PORT, secret)),
         check_strays(daemon.strays(state)),
         check_installs(_installs()),
+        check_browser(browser.connected(), share=browser.SHARE),
     ]
 
 

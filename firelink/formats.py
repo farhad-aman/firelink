@@ -43,7 +43,9 @@ def parse(info: dict) -> Offer:
     heights = sorted({f["height"] for f in offered if f.get("height")}, reverse=True)
     bitrates = sorted({round(f["abr"]) for f in offered if f.get("abr")}, reverse=True)
     containers = sorted({f["ext"] for f in offered if f.get("ext")})
-    subtitles = sorted(info.get("subtitles") or {})
+    subtitles = sorted(
+        set(info.get("subtitles") or {}) | set(info.get("automatic_captions") or {})
+    )
     return Offer(tuple(heights), tuple(bitrates), tuple(containers), tuple(subtitles))
 
 

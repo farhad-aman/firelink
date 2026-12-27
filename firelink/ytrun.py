@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -8,7 +9,7 @@ import traceback
 from collections import deque
 from pathlib import Path
 
-from . import history, routing, spotflow, ytjob, ytqueue
+from . import history, routing, schedule, spotflow, youtube, ytjob, ytqueue
 from .config import load
 from .hook import after_complete, notify
 
@@ -81,19 +82,34 @@ class ProbeFailed(Exception):
     """
 
 
-def probe(job: dict, timeout: float = PROBE_TIMEOUT) -> tuple[str, str, int]:
+def probe(job: dict, timeout: float = PROBE_TIMEOUT, cfg=None) -> tuple[str, str, int]:
+    import tempfile
+
+    headers = ytjob._collect_headers(job, cfg)
+    conf_path: Path | None = None
     try:
+        if headers:
+            fd, raw_path = tempfile.mkstemp(prefix=".firelink-probe-", suffix=".conf")
+            os.close(fd)
+            conf_path = ytjob.write_headers_conf(Path(raw_path), headers)
+            argv = ytjob.probe_command(job, headers_file=conf_path)
+        else:
+            argv = ytjob.probe_command(job)
         done = subprocess.run(
-            ytjob.probe_command(job),
+            argv,
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise ProbeFailed(f"YouTube did not answer within {int(timeout)}s") from None
+        site = "YouTube" if youtube.is_youtube(job.get("url", "")) else "site"
+        raise ProbeFailed(f"{site} did not answer within {int(timeout)}s") from None
     except (OSError, subprocess.SubprocessError) as exc:
         raise ProbeFailed(str(exc)) from None
+    finally:
+        if conf_path is not None:
+            conf_path.unlink(missing_ok=True)
     return ytjob.parse_probe(done.stdout)
 
 
@@ -106,6 +122,22 @@ def _update(state: Path, job: dict, keep_status: tuple[str, ...] = (), **fields)
 def _stop(proc: subprocess.Popen) -> None:
     ytjob.stop_tree(proc.pid)
     proc.terminate()
+    try:
+        proc.wait(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def burn_in(state: Path, job: dict) -> str:
@@ -147,7 +179,6 @@ def last_error(log: Path) -> str:
 
 
 def finalize(state: Path, job: dict, code: int, cfg) -> dict:
-    directory = Path(job["dir"])
     if code != 0:
         detail = last_error(state / f"{job['id']}.log")
         return _update(
@@ -173,6 +204,7 @@ def finalize(state: Path, job: dict, code: int, cfg) -> dict:
         file=str(landed) if landed else "",
         title=landed.stem if landed else job.get("title", ""),
         done=landed.stat().st_size if landed else job["done"],
+        headers=[],
     )
     ytjob.clean_scratch(state, job)
     seconds = max(int(time.time()) - job["started"], 0)
@@ -209,7 +241,7 @@ def main(argv: list[str]) -> int:
     alive = ytqueue.heartbeat(state, job["id"])
     try:
         return _run(state, job, cfg)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # Nothing is attached to this process: its stderr goes nowhere, so the
         # job's own log and record are the only places a crash can be seen.
         with open(state / f"{job['id']}.log", "a", encoding="utf-8") as log:
@@ -236,6 +268,42 @@ def hand_over(state: Path, job_id: str, cap: int) -> None:
         pass
 
 
+_RATE_UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
+
+
+def _rate_bps(rate: str) -> int:
+    text = (rate or "").strip().upper()
+    if not text or text in ("0", "OFF"):
+        return 0
+    unit = text[-1] if text[-1] in _RATE_UNITS else ""
+    digits = text[:-1] if unit else text
+    try:
+        return int(digits) * _RATE_UNITS[unit]
+    except ValueError:
+        return 0
+
+
+def _effective_limit(state: Path, cfg) -> str:
+    global_rate, _why = schedule.effective(state.parent, cfg, schedule.now_minute())
+    per_dl = cfg.limits.per_download
+    candidates = [r for r in (global_rate, per_dl) if _rate_bps(r) > 0]
+    if not candidates:
+        return ""
+    return min(candidates, key=_rate_bps)
+
+
+def _call_probe(job: dict, timeout: float, cfg):
+    import inspect
+
+    try:
+        accepts_cfg = "cfg" in inspect.signature(probe).parameters
+    except (TypeError, ValueError):
+        accepts_cfg = False
+    if accepts_cfg:
+        return probe(job, timeout, cfg=cfg)
+    return probe(job, timeout)
+
+
 def _run(state: Path, job: dict, cfg) -> int:
     # Before the probe, which can hold this job at "queued" for minutes: until
     # there is a pid to check, a dead job is indistinguishable from a slow one.
@@ -243,21 +311,29 @@ def _run(state: Path, job: dict, cfg) -> int:
     directory = Path(job["dir"])
     directory.mkdir(parents=True, exist_ok=True)
 
+    if not (job.get("probed") or (job.get("title") and job.get("total"))):
+        try:
+            title, _filename, total = _call_probe(job, cfg.probe_timeout, cfg)
+        except ProbeFailed:
+            # Only the row's title and size depend on this; the download itself
+            # does not, so a slow answer must not cost the user the download.
+            title, total = "", 0
+        if title or total:
+            _update(state, job, title=title or job.get("title", ""), total=total)
+
     try:
-        title, _filename, total = probe(job, cfg.probe_timeout)
-    except ProbeFailed:
-        # Only the row's title and size depend on this; the download itself
-        # does not, so a slow answer must not cost the user the download.
-        title, total = "", 0
-    if title or total:
-        _update(state, job, title=title or job.get("title", ""), total=total)
+        current = ytjob.read(state / f"{job['id']}.json")
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if stand_down(current.get("status", "")):
+        return 0
 
     log = state / f"{job['id']}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(log, "wb") as sink:
             proc = subprocess.Popen(
-                ytjob.command(job, state),
+                ytjob.command(job, state, cfg=cfg, rate_limit=_effective_limit(state, cfg)),
                 stdout=sink,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,

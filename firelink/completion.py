@@ -10,6 +10,7 @@ COMMANDS = {
     "kill": "stop the daemon",
     "doctor": "check the tools, config, proxy and daemon",
     "limit": "set or show the global speed limit",
+    "browser": "connect Chrome, Brave, Firefox and other browsers",
     "completion": "print a shell completion script",
     "help": "show usage",
 }
@@ -25,6 +26,7 @@ COMMAND_VALUES = {
     "pause": ("all",),
     "resume": ("all",),
     "limit": ("off", "auto"),
+    "browser": ("install", "uninstall", "status"),
 }
 
 # (short, long, help, takes): takes is "dir", "file", "text" or "".

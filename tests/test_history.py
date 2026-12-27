@@ -182,3 +182,17 @@ def test_find_survives_undecodable_bytes(tmp_path):
         fh.write(b'{"name": "\xff\xfe bad.iso"}\n')
         fh.write(json.dumps({"name": "good.iso"}).encode() + b"\n")
     assert [r["name"] for r in history.find(p, "good", 10)] == ["good.iso"]
+
+
+def test_tail_skips_blank_and_corrupt_lines_to_return_n_records(tmp_path):
+    p = tmp_path / "h.jsonl"
+    lines = [
+        json.dumps({"name": "a"}),
+        json.dumps({"name": "b"}),
+        "",
+        "{not json",
+        json.dumps({"name": "c"}),
+        "",
+    ]
+    p.write_text("\n".join(lines) + "\n")
+    assert [r["name"] for r in history.tail(p, 3)] == ["a", "b", "c"]

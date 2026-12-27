@@ -1,7 +1,10 @@
 import base64
+import re
 from pathlib import Path
 
 from .rpc import Aria2Error, Aria2Unreachable
+
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 MAGNET = "magnet:"
 SUFFIX = ".torrent"
@@ -38,6 +41,15 @@ def encoded(path: Path) -> str:
     return base64.b64encode(path.expanduser().read_bytes()).decode()
 
 
+def _safe_name(raw: str) -> str:
+    cleaned = _CTRL.sub("", raw.replace("\\", "/"))
+    parts = [part for part in cleaned.split("/") if part]
+    if not parts:
+        return ""
+    name = parts[-1]
+    return "" if name in (".", "..") else name
+
+
 def name_of(status: dict) -> str:
     """What to call a torrent.
 
@@ -45,7 +57,7 @@ def name_of(status: dict) -> str:
     fragment of the thing rather than its name. The torrent says what it is.
     """
     info = (status.get("bittorrent") or {}).get("info") or {}
-    return str(info.get("name") or "")
+    return _safe_name(str(info.get("name") or ""))
 
 
 def is_metadata(status: dict) -> bool:
@@ -78,10 +90,20 @@ def target(status: dict, directory: Path) -> Path:
     """
     name = name_of(status)
     if is_multi_file(status):
-        return directory / name if name else directory
+        candidate = directory / name if name else directory
+        if directory.parts and not candidate.resolve().is_relative_to(directory.resolve()):
+            return directory
+        return candidate
     files = status.get("files") or []
     first = Path(files[0].get("path", "") or "") if files else Path("")
-    return first if first.name else directory / name
+    if first.name:
+        if ".." in first.parts:
+            return directory
+        return first
+    candidate = directory / name if name else directory
+    if directory.parts and not candidate.resolve().is_relative_to(directory.resolve()):
+        return directory
+    return candidate
 
 
 def source_of(client, status: dict) -> Path | None:

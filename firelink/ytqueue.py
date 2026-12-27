@@ -1,3 +1,4 @@
+import fcntl
 import os
 import subprocess
 import sys
@@ -9,7 +10,6 @@ from . import ytjob
 
 CLAIM = ".claim"
 LOCK = "scheduler.lock"
-STALE_LOCK = 10.0
 
 # A claim is held for as long as it keeps being touched. The supervisor
 # touches its own while it works, so a slot is proof of activity rather than
@@ -93,23 +93,16 @@ def _lock(directory: Path):
     and both take it.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    target = directory / LOCK
-    for _ in range(100):
-        try:
-            handle = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(handle)
-            return target
-        except FileExistsError:
-            try:
-                if time.time() - target.stat().st_mtime > STALE_LOCK:
-                    target.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                pass
-            time.sleep(0.02)
-        except OSError:
-            return None
-    return None
+    try:
+        handle = open(directory / LOCK, "a")  # noqa: SIM115
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def take_slot(directory: Path, job_id: str, cap: int) -> bool:
@@ -127,8 +120,8 @@ def take_slot(directory: Path, job_id: str, cap: int) -> bool:
         (directory / f"{job_id}{CLAIM}").write_text(str(os.getpid()))
         return True
     finally:
-        if lock is not None:
-            lock.unlink(missing_ok=True)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
 
 
 def hold_slot(directory: Path, job_id: str) -> None:
@@ -151,6 +144,27 @@ def spawn(job: dict, state: Path) -> None:
         stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+def start(job: dict, state: Path | None = None, cap: int = 0) -> bool:
+    """Start this job, or leave it queued behind the ones already running.
+
+    A cap of 0 means start it regardless, which is what a retry or resume wants.
+    """
+    from .config import STATE_DIR
+
+    where = state or STATE_DIR
+    if cap:
+        return launch(job, where, cap)
+    hold_slot(where / "yt", job["id"])
+    spawn(job, where)
+    return True
+
+
+def resume(job: dict, state: Path | None = None) -> None:
+    """Pick a paused job back up without discarding its fragments."""
+    job.update(status="queued", speed=0, error="")
+    start(job, state)
 
 
 def launch(job: dict, state: Path, cap: int) -> bool:

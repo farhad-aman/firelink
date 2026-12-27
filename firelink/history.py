@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from . import search
-from .filelock import beside, held
+from .filelock import atomic_write, beside, held
 
 _BLOCK = 8192
 
@@ -45,9 +45,7 @@ def _remove(path: Path, target: tuple) -> bool:
                 pass
         kept.append(raw)
     if removed:
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
-        temp.replace(path)
+        atomic_write(path, "".join(line + "\n" for line in kept))
     return removed
 
 
@@ -104,27 +102,15 @@ def find(path: Path, query: str, n: int) -> list[dict]:
 def tail(path: Path, n: int) -> list[dict]:
     if n <= 0 or not path.exists():
         return []
-    with open(path, "rb") as fh:
-        fh.seek(0, os.SEEK_END)
-        size = fh.tell()
-        chunks: list[bytes] = []
-        read = 0
-        newlines = 0
-        while read < size and newlines <= n:
-            step = min(_BLOCK, size - read)
-            read += step
-            fh.seek(size - read)
-            chunk = fh.read(step)
-            newlines += chunk.count(b"\n")
-            chunks.append(chunk)
-        blob = b"".join(reversed(chunks))
-
     records: list[dict] = []
-    for raw in blob.decode("utf-8", errors="replace").splitlines():
+    for raw in _lines_backwards(path):
         try:
-            parsed = json.loads(raw)
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
             continue
         if isinstance(parsed, dict):
             records.append(parsed)
-    return records[-n:]
+            if len(records) >= n:
+                break
+    records.reverse()
+    return records

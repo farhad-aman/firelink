@@ -16,7 +16,8 @@ _SETTLED = ("removed", "error", "complete")
 
 
 def looks_like_url(value: str) -> bool:
-    return value.startswith(SCHEMES) or value.endswith(".torrent")
+    low = value.lower()
+    return low.startswith(SCHEMES) or low.endswith(".torrent")
 
 
 def add_options(
@@ -26,6 +27,7 @@ def add_options(
     decision: str | None = None,
     headers: list[str] | None = None,
     digest: str = "",
+    outname: str = "",
 ) -> dict:
     options = {
         "dir": str(resolution.path),
@@ -40,12 +42,20 @@ def add_options(
     }
     if digest:
         options["checksum"] = digest
+    if outname and "/" not in outname and "\\" not in outname and outname not in (".", ".."):
+        options["out"] = outname
     if proxy:
         options["all-proxy"] = cfg.proxy
     if headers:
         # Sent over RPC rather than on a command line, so a Cookie or
         # Authorization value never shows up in `ps`.
-        options["header"] = list(headers)
+        cleaned = [
+            line.replace("\r", "").replace("\n", "").replace("\x00", "")
+            for line in headers
+        ]
+        cleaned = [line for line in cleaned if line.strip()]
+        if cleaned:
+            options["header"] = cleaned
     if decision == duplicates.RENAME:
         options["auto-file-renaming"] = "true"
         options["allow-overwrite"] = "false"
@@ -109,6 +119,7 @@ def cmd_add(
     decisions: list[str | None] | None = None,
     headers: list[str] | None = None,
     digest: str = "",
+    outname: str = "",
 ) -> tuple[int, list[str]]:
     if not urls:
         print("firelink: no URLs given", file=sys.stderr)
@@ -124,7 +135,16 @@ def cmd_add(
     resolved_theme = theme.select(cfg)
     icons = resolved_theme.icons
     for index, url in enumerate(urls):
-        name = routing.filename_from_url(url)
+        effective_out = (
+            outname
+            if len(urls) == 1
+            and outname
+            and "/" not in outname
+            and "\\" not in outname
+            and outname not in (".", "..")
+            else ""
+        )
+        name = effective_out or routing.filename_from_url(url)
         routed = routing.resolve(url, name, cfg)
         pick = chosen[index] if chosen and index < len(chosen) else None
         target = pick or explicit_dir or routed.path
@@ -137,11 +157,15 @@ def cmd_add(
             print(f"firelink: cannot write to {resolution.path}", file=sys.stderr)
             failures += 1
             continue
-        if decision == duplicates.OVERWRITE:
-            evict(client, resolution.path / name if name else resolution.path)
+        if decision == duplicates.OVERWRITE and name:
+            candidate = resolution.path / name
+            if candidate.resolve().is_relative_to(resolution.path.resolve()):
+                evict(client, candidate)
         via_proxy = routing.through_proxy(url, cfg, forced=proxy)
         sent = routing.header_lines(routing.headers_for(url, cfg)) + list(headers or [])
-        options = add_options(cfg, resolution, via_proxy, decision, sent, digest)
+        options = add_options(
+            cfg, resolution, via_proxy, decision, sent, digest, outname=effective_out
+        )
         if torrent.is_torrent_file(url):
             # Already on disk, so there is nowhere for aria2 to fetch it from.
             gids.append(client.add_torrent(Path(url).expanduser(), options))
@@ -178,22 +202,42 @@ def _name_of(item: dict) -> str:
 
 
 def _rows(client) -> list[dict]:
-    stopped = [
-        item for item in client.tell_stopped() if item.get("status") in LISTED_WHEN_STOPPED
-    ]
-    return list(client.tell_active()) + list(client.tell_waiting()) + stopped
+    if hasattr(client, "multicall"):
+        results = client.multicall([
+            ("aria2.tellActive",),
+            ("aria2.tellWaiting", 0, 1000),
+            ("aria2.tellStopped", 0, 1000),
+        ])
+        active = results[0][0] if isinstance(results[0], list) and results[0] else []
+        waiting = results[1][0] if isinstance(results[1], list) and results[1] else []
+        raw_stopped = results[2][0] if isinstance(results[2], list) and results[2] else []
+    else:
+        active = client.tell_active()
+        waiting = client.tell_waiting()
+        raw_stopped = client.tell_stopped()
+    stopped = [item for item in raw_stopped if item.get("status") in LISTED_WHEN_STOPPED]
+    return list(active) + list(waiting) + stopped
 
 
-def _proxy_badge(client, gid: str, cfg: Config) -> str:
-    """Whether a download is proxied lives in its options, which the status
-    call does not carry, so it costs a second round trip per row."""
+def _proxied_map(client, items: list[dict]) -> dict[str, bool]:
     from .hook import went_through_proxy
 
-    try:
-        options = client.get_option(gid)
-    except (Aria2Error, Aria2Unreachable, AttributeError):
-        return ""
-    if not went_through_proxy(options):
+    gids = [item.get("gid", "") for item in items if item.get("gid", "")]
+    if hasattr(client, "get_options"):
+        try:
+            options_by_gid = client.get_options(gids)
+        except (Aria2Error, Aria2Unreachable, AttributeError):
+            return {}
+        return {gid: went_through_proxy(opts) for gid, opts in options_by_gid.items()}
+    return {gid: _proxied(client, gid) for gid in gids}
+
+
+def _proxy_badge(client, gid: str, cfg: Config, is_proxied: bool | None = None) -> str:
+    """Whether a download is proxied lives in its options, which the status
+    call does not carry, so it costs a second round trip per row."""
+    if is_proxied is None:
+        is_proxied = _proxied(client, gid)
+    if not is_proxied:
         return ""
     return "  " + glyph("🌐", theme.icons_on(cfg))
 
@@ -207,7 +251,7 @@ def _proxied(client, gid: str) -> bool:
         return False
 
 
-def ls_record(item: dict, client, cfg: Config) -> dict:
+def ls_record(item: dict, client, cfg: Config, is_proxied: bool | None = None) -> dict:
     """One live download, as the shape `firelink ls --json` prints.
 
     Deliberately not aria2's own status: that carries several dozen fields of
@@ -232,28 +276,73 @@ def ls_record(item: dict, client, cfg: Config) -> dict:
         "category": routing.resolve(url, name, cfg).category.name,
         "path": path,
         "url": url,
-        "proxy": _proxied(client, item.get("gid", "")),
+        "proxy": _proxied(client, item.get("gid", "")) if is_proxied is None else is_proxied,
     }
 
 
+def _yt_ls_rows(state: Path, query: str) -> list[dict]:
+    from . import ytjob, ytqueue
+
+    yard = state / "yt"
+    if not yard.is_dir():
+        return []
+    held = set(ytqueue.claims(yard))
+    jobs = [ytjob.reap(yard, job, held) for job in ytjob.list_jobs(yard)]
+    visible = [
+        job for job in jobs if job.get("status") in ("queued", "active", "burning", "paused", "error")
+    ]
+    return search.keep(visible, query, lambda j: Path(j.get("file") or "").name or j.get("title") or j.get("url", ""))
+
+
+def yt_ls_record(job: dict, cfg: Config) -> dict:
+    total = int(job.get("total", 0) or 0)
+    done = int(job.get("done", 0) or 0)
+    name = Path(job.get("file") or "").name or job.get("title") or job.get("url", "")
+    return {
+        "gid": job.get("id", ""),
+        "status": job.get("status", ""),
+        "name": name,
+        "percent": int(done * 100 / total) if total else 0,
+        "total": total,
+        "completed": done,
+        "speed": int(job.get("speed", 0) or 0),
+        "connections": 0,
+        "category": routing.resolve("", name or "video.mp4", cfg).category.name,
+        "path": job.get("file") or job.get("dir", ""),
+        "url": job.get("url", ""),
+        "proxy": bool(job.get("proxy")),
+    }
+
+
+def _print_ls_record(record: dict, cfg: Config, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(record, ensure_ascii=False))
+        return
+    via = f"  {glyph('🌐', theme.icons_on(cfg))}" if record["proxy"] else ""
+    name = record["name"] or "(pending)"
+    print(
+        f"{record['gid']:<18} {record['status']:<9} {record['percent']:>3}% "
+        f"{human_bytes(record['total']):>10} {human_speed(record['speed']):>12}  {name}{via}"
+    )
+
+
 def cmd_ls(
-    cfg: Config, client, use_color: bool, query: str = "", as_json: bool = False
+    cfg: Config,
+    client,
+    use_color: bool,
+    query: str = "",
+    as_json: bool = False,
+    state: Path | None = None,
 ) -> int:
-    for item in search.keep(_rows(client), query, _name_of):
-        if as_json:
-            print(json.dumps(ls_record(item, client, cfg), ensure_ascii=False))
-            continue
-        total = int(item.get("totalLength", 0) or 0)
-        done = int(item.get("completedLength", 0) or 0)
-        pct = int(done * 100 / total) if total else 0
-        name = _name_of(item) or "(pending)"
-        # The badge goes last so every existing column keeps its position and
-        # `firelink ls | grep paused` still works.
-        via = _proxy_badge(client, item.get("gid", ""), cfg)
-        print(
-            f"{item.get('gid', ''):<18} {item.get('status', ''):<9} {pct:>3}% "
-            f"{human_bytes(total):>10} {human_speed(int(item.get('downloadSpeed', 0) or 0)):>12}  {name}{via}"
-        )
+    if client is not None:
+        items = search.keep(_rows(client), query, _name_of)
+        proxied = _proxied_map(client, items)
+        for item in items:
+            gid = item.get("gid", "")
+            _print_ls_record(ls_record(item, client, cfg, proxied.get(gid)), cfg, as_json)
+    if state is not None:
+        for job in _yt_ls_rows(state, query):
+            _print_ls_record(yt_ls_record(job, cfg), cfg, as_json)
     return 0
 
 
@@ -343,7 +432,12 @@ def cmd_resume(target: str, client) -> int:
 
 
 def cmd_rm(target: str, client) -> int:
-    client.remove(target)
+    try:
+        client.remove(target)
+    except Aria2Error:
+        status = client.tell_status(target).get("status", "")
+        if status not in _SETTLED:
+            raise
     forget_result(client, target)
     return 0
 
@@ -441,7 +535,7 @@ def cmd_limit(args: list[str], cfg: Config, state: Path, client, keep, minute: i
             schedule.apply(client, rate)
         except (Aria2Error, Aria2Unreachable):
             pass
-    if schedule.needed(cfg, state):
+    if client is not None and schedule.needed(cfg, state):
         keep()
     shown = "no limit" if rate == "0" else rate
     print(f"  {shown}  — {why}")

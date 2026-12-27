@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import config, daemon
 from .config import Config, Window
+from .filelock import atomic_write
 from .rpc import Aria2, Aria2Error, Aria2Unreachable
 
 OVERRIDE = "limit"
@@ -46,8 +47,7 @@ def read_override(state: Path) -> str:
 
 
 def set_override(state: Path, rate: str) -> None:
-    state.mkdir(parents=True, exist_ok=True)
-    (state / OVERRIDE).write_text(rate)
+    atomic_write(state / OVERRIDE, rate)
 
 
 def clear_override(state: Path) -> None:
@@ -98,13 +98,22 @@ def start_if_needed(cfg: Config, state: Path, config_file: Path) -> None:
 def _hold(state: Path):
     """The keeper's lock for as long as it runs, or None when one already is."""
     state.mkdir(parents=True, exist_ok=True)
-    handle = open(state / KEEPER_LOCK, "a")
+    handle = open(state / KEEPER_LOCK, "a")  # noqa: SIM115
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         handle.close()
         return None
     return handle
+
+
+def _log_problem(state: Path, message: str) -> None:
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        with open(state / "schedule.log", "a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
 
 
 def keep(state: Path, config_file: Path) -> int:
@@ -115,10 +124,31 @@ def keep(state: Path, config_file: Path) -> int:
     if held is None:
         return 0
     last = ""
+    daemon_pid = 0
     lost_since: float | None = None
+    last_problem = ""
     with held:
         while True:
+            trouble = config.problem(config_file)
+            if trouble:
+                if trouble != last_problem:
+                    _log_problem(state, f"config error: {trouble}")
+                    last_problem = trouble
+                current_pid = daemon.read_pid(state)
+                if not daemon.alive(current_pid):
+                    lost_since = lost_since or time.monotonic()
+                    if time.monotonic() - lost_since > GIVE_UP:
+                        return 0
+                else:
+                    lost_since = None
+                time.sleep(TICK)
+                continue
+            last_problem = ""
             cfg = config.load(config_file)
+            current_pid = daemon.read_pid(state)
+            if current_pid and current_pid != daemon_pid:
+                last = ""
+                daemon_pid = current_pid
             client = Aria2("127.0.0.1", daemon.read_port(state), daemon.read_secret(state), timeout=2.0)
             try:
                 last = tick(state, cfg, client, last, now_minute())

@@ -241,3 +241,23 @@ def test_video_downloads_use_the_video_category_when_there_is_one():
 
     cfg = config.defaults()
     assert routing.video_destination(cfg) == cfg.categories["video"].dir
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://e.com/%2Fetc%2Fpasswd", "passwd"),
+        ("https://e.com/..%2F..%2Fsecret.txt", "secret.txt"),
+        ("https://e.com/a%5Cb%5Cfile.iso", "file.iso"),
+        ("https://e.com/..", ""),
+        ("https://e.com/.", ""),
+        ("https://e.com/a%00b.iso", "ab.iso"),
+    ],
+)
+def test_filename_from_url_blocks_traversal_and_control_chars(url, expected):
+    assert routing.filename_from_url(url) == expected
+
+
+def test_header_lines_strip_crlf_and_nul():
+    lines = routing.header_lines({"X-Test\r\nEvil": "val\r\nInjected: 1\x00"})
+    assert lines == ["X-TestEvil: valInjected: 1"]

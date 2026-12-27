@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import checksum, config, daemon, history, routing, started, torrent
 from .config import STATE_DIR, Config
+from .filelock import held
 from .rpc import Aria2, Aria2Error, Aria2Unreachable
 
 
@@ -160,7 +161,8 @@ def relocate(path: Path, cfg: Config, url: str) -> Path:
 def _applescript(value: str) -> str:
     """AppleScript string literals take double quotes. Python's !r gives single
     ones, which osascript rejects outright."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    flat = value.replace("\r", " ").replace("\n", " ").replace("\x00", "")
+    escaped = flat.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
@@ -169,9 +171,16 @@ def notify_script(title: str, body: str) -> str:
 
 
 def notify(title: str, body: str) -> bool:
-    done = subprocess.run(
-        ["osascript", "-e", notify_script(title, body)], capture_output=True, check=False
-    )
+    if sys.platform == "darwin":
+        cmd = ["osascript", "-e", notify_script(title, body)]
+    elif shutil.which("notify-send"):
+        cmd = ["notify-send", title, body]
+    else:
+        return False
+    try:
+        done = subprocess.run(cmd, capture_output=True, check=False, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
     return done.returncode == 0
 
 
@@ -188,7 +197,12 @@ def run_user_hook(cfg: Config, record: dict) -> str:
     """
     if not cfg.on_complete.strip():
         return ""
-    argv = shlex.split(cfg.on_complete)
+    try:
+        argv = shlex.split(cfg.on_complete)
+    except ValueError as exc:
+        return f"invalid command: {exc}"
+    if not argv:
+        return ""
     argv[0] = str(Path(argv[0]).expanduser())
     argv += [record.get("path", ""), record.get("category", ""), record.get("url", "")]
     try:
@@ -240,15 +254,16 @@ def arm_idle_shutdown(client, cfg: Config, state: Path) -> bool:
 
 def _run_idle(generation: int, delay: int, state: Path) -> int:
     time.sleep(delay)
-    if daemon.read_generation(state) != generation:
-        return 0
-    try:
-        client = Aria2("127.0.0.1", daemon.read_port(state), daemon.read_secret(state), timeout=2.0)
-        if not client.tell_active() and not client.tell_waiting():
-            client.shutdown()
-            daemon.clear_pid(state)
-    except (Aria2Error, Aria2Unreachable):
-        pass
+    with held(state / "daemon.lock"):
+        if daemon.read_generation(state) != generation:
+            return 0
+        try:
+            client = Aria2("127.0.0.1", daemon.read_port(state), daemon.read_secret(state), timeout=2.0)
+            if not client.tell_active() and not client.tell_waiting():
+                client.shutdown()
+                daemon.clear_pid(state)
+        except (Aria2Error, Aria2Unreachable):
+            pass
     return 0
 
 
@@ -302,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         status = client.tell_status(gid)
         try:
             options = client.get_option(gid)
-        except Exception:
+        except Exception:  # noqa: BLE001
             options = {}
         if skip_record(status):
             arm_idle_shutdown(client, cfg, state)
@@ -331,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         if mode == "complete":
             after_complete(cfg, record, state)
         arm_idle_shutdown(client, cfg, state)
-    except Exception:
+    except Exception:  # noqa: BLE001
         _log_failure(state, mode, gid)
     return 0
 

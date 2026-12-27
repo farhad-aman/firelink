@@ -16,8 +16,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(body)
-        token = body["params"][0] if body["params"] else None
-        if token != f"token:{SECRET}":
+        if body["method"] == "system.multicall":
+            calls = body["params"][0] if body["params"] else []
+            ok = all(c.get("params") and c["params"][0] == f"token:{SECRET}" for c in calls)
+        else:
+            token = body["params"][0] if body["params"] else None
+            ok = token == f"token:{SECRET}"
+        if not ok:
             payload = {"id": body["id"], "error": {"code": 1, "message": "Unauthorized"}}
         else:
             payload = {"id": body["id"], "result": self.server.replies.get(body["method"], "OK")}
@@ -180,3 +185,89 @@ def test_a_daemon_that_cannot_be_revived_is_still_unreachable_and_not_retried_at
         with pytest.raises(Aria2Unreachable):
             dead.get_version()
     assert attempts == [1]
+
+
+def test_multicall_batches_requests_and_get_options(server, client):
+    server.replies["system.multicall"] = [[{"all-proxy": "http://127.0.0.1:2080"}], [{}]]
+    opts = client.get_options(["g1", "g2"])
+    assert len(server.calls) == 1
+    assert server.calls[0]["method"] == "system.multicall"
+    inner = server.calls[0]["params"][0]
+    assert [c["methodName"] for c in inner] == ["aria2.getOption", "aria2.getOption"]
+    assert inner[0]["params"] == [f"token:{SECRET}", "g1"]
+    assert opts == {"g1": {"all-proxy": "http://127.0.0.1:2080"}, "g2": {}}
+
+
+def test_non_dict_json_response_raises_unreachable(monkeypatch):
+    from firelink import rpc
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'["unexpected"]'
+
+    monkeypatch.setattr(rpc._DIRECT, "open", lambda *a, **k: Response())
+    client = Aria2("127.0.0.1", 6800, SECRET)
+    with pytest.raises(Aria2Unreachable):
+        client.get_version()
+
+
+def test_shutdown_does_not_revive_daemon():
+    dead = Aria2("127.0.0.1", 9, SECRET)
+    revived = []
+    dead.revive = lambda: revived.append(1) or (9, SECRET)
+    with pytest.raises(Aria2Unreachable):
+        dead.shutdown()
+    assert revived == []
+
+
+def test_multicall_empty_and_malformed_and_fault_handling(server, client):
+    assert client.multicall([]) == []
+    assert client.get_options([]) == {}
+    assert server.calls == []
+
+    server.replies["system.multicall"] = [[{"dir": "/tmp"}], {"code": 1, "message": "not found"}]
+    assert client.get_options(["g1", "gone"]) == {"g1": {"dir": "/tmp"}}
+
+    server.replies["system.multicall"] = [{"code": 1, "message": "Unauthorized"}]
+    with pytest.raises(Aria2Error):
+        client.multicall([("aria2.getGlobalStat",)])
+
+    server.replies["system.multicall"] = [[{"only": "one"}]]
+    with pytest.raises(Aria2Unreachable):
+        client.multicall([("aria2.getGlobalStat",), ("aria2.tellActive",)])
+
+
+def test_revived_rotates_secret_for_call_and_multicall(monkeypatch):
+    seen_tokens = []
+    client = Aria2("127.0.0.1", 6810, "old-secret")
+
+    def fake_send(method, params):
+        if method == "system.multicall":
+            tok = params[0][0]["params"][0]
+        else:
+            tok = params[0]
+        seen_tokens.append(tok)
+        if len(seen_tokens) in (1, 3):
+            raise Aria2Unreachable("down")
+        if method == "system.multicall":
+            return [[{"ok": True}]]
+        return {"ok": True}
+
+    rotations = iter([(6811, "new-secret-1"), (6812, "new-secret-2")])
+    client.revive = lambda: next(rotations)
+    monkeypatch.setattr(client, "_send", fake_send)
+
+    assert client.get_version() == {"ok": True}
+    assert client.multicall([("aria2.getGlobalStat",)]) == [[{"ok": True}]]
+    assert seen_tokens == [
+        "token:old-secret",
+        "token:new-secret-1",
+        "token:new-secret-1",
+        "token:new-secret-2",
+    ]

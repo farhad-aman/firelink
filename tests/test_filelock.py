@@ -64,3 +64,34 @@ def test_holding_the_same_lock_twice_in_one_process_does_not_wait_for_itself(tmp
 
     with held(tmp_path / "x.lock"), held(tmp_path / "x.lock"):
         pass
+
+
+def test_holding_same_lock_via_different_path_spellings_does_not_deadlock(tmp_path):
+    from firelink.filelock import held
+
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    with held(tmp_path / "x.lock"), held(sub / ".." / "x.lock"):
+        pass
+
+
+def test_atomic_write_sets_mode_and_cleans_up_on_error(tmp_path, monkeypatch):
+    import stat
+
+    import pytest
+
+    from firelink.filelock import atomic_write
+
+    target = tmp_path / "secret.txt"
+    atomic_write(target, "hello", mode=0o600)
+    assert target.read_text() == "hello"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+    def boom(self, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", boom)
+    with pytest.raises(OSError):
+        atomic_write(target, "new", mode=0o600)
+    assert target.read_text() == "hello"
+    assert list(tmp_path.glob(".*.tmp")) == []

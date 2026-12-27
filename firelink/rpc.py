@@ -73,13 +73,19 @@ class Aria2:
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/jsonrpc"
 
-    def _call(self, method: str, *params):
+    def _call(self, method: str, *params, revivable: bool = True):
+        return self._call_raw(
+            method, lambda: [f"token:{self.secret}", *params], revivable=revivable
+        )
+
+    def _call_raw(self, method: str, params_or_builder, revivable: bool = True):
+        build = params_or_builder if callable(params_or_builder) else (lambda: params_or_builder)
         try:
-            return self._send(method, *params)
+            return self._send(method, build())
         except Aria2Unreachable:
-            if not self._revived():
+            if not revivable or not self._revived():
                 raise
-        return self._send(method, *params)
+        return self._send(method, build())
 
     def _revived(self) -> bool:
         """The idle shutdown stops the daemon under a dashboard or watcher
@@ -96,12 +102,12 @@ class Aria2:
             return False
         return True
 
-    def _send(self, method: str, *params):
+    def _send(self, method: str, params: list):
         payload = {
             "jsonrpc": "2.0",
             "id": f"firelink-{next(self._ids)}",
             "method": method,
-            "params": [f"token:{self.secret}", *params],
+            "params": params,
         }
         request = urllib.request.Request(
             self.url,
@@ -121,10 +127,47 @@ class Aria2:
             raise Aria2Unreachable(f"HTTP {exc.code} from {self.url}") from exc
         except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
             raise Aria2Unreachable(str(exc)) from exc
+        if not isinstance(body, dict):
+            raise Aria2Unreachable(f"unexpected response from {self.url}")
         failure = _as_error(body)
         if failure is not None:
             raise failure
         return body.get("result")
+
+    def multicall(self, calls: list[tuple[str, ...]], strict: bool = True) -> list:
+        if not calls:
+            return []
+
+        def _build() -> list:
+            return [
+                [
+                    {"methodName": call[0], "params": [f"token:{self.secret}", *call[1:]]}
+                    for call in calls
+                ]
+            ]
+
+        result = self._call_raw("system.multicall", _build)
+        if not isinstance(result, list) or len(result) != len(calls):
+            raise Aria2Unreachable(f"unexpected multicall response from {self.url}")
+        if strict:
+            for item in result:
+                if isinstance(item, dict) and ("code" in item or "message" in item):
+                    try:
+                        code = int(item.get("code", -1))
+                    except (TypeError, ValueError):
+                        code = -1
+                    raise Aria2Error(code, str(item.get("message", "")))
+        return result
+
+    def get_options(self, gids: list[str]) -> dict[str, dict]:
+        if not gids:
+            return {}
+        results = self.multicall([("aria2.getOption", gid) for gid in gids], strict=False)
+        found: dict[str, dict] = {}
+        for gid, item in zip(gids, results, strict=True):
+            if isinstance(item, list) and item and isinstance(item[0], dict):
+                found[gid] = item[0]
+        return found
 
     def get_version(self) -> dict:
         return self._call("aria2.getVersion")
@@ -202,4 +245,4 @@ class Aria2:
         return self._call("aria2.getGlobalStat")
 
     def shutdown(self) -> str:
-        return self._call("aria2.shutdown")
+        return self._call("aria2.shutdown", revivable=False)

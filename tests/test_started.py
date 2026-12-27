@@ -130,3 +130,10 @@ def test_an_unwritable_state_dir_does_not_break_the_add(tmp_path, monkeypatch):
 
 def _boom(*args, **kwargs):
     raise OSError("read-only file system")
+
+
+def test_load_ignores_corrupt_non_integer_ts(tmp_path):
+    (tmp_path / started.LOG).write_text(
+        '{"gid": "bad", "ts": "oops"}\n{"gid": "good", "ts": 42}\n'
+    )
+    assert started.load(tmp_path) == {"good": 42}

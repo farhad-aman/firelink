@@ -565,3 +565,41 @@ def test_a_record_carries_its_gid_so_a_restart_can_tell_it_failed(cfg):
     record = hook.build_record(dict(status(), gid="abc123"), "error", cfg, began=1)
     assert record["gid"] == "abc123"
     assert record["seconds"] == 0
+
+
+def test_notify_script_strips_newlines():
+    script = hook.notify_script("Title\nLine2", "Body\r\nLine2\x00")
+    assert "\n" not in script and "\r" not in script and "\x00" not in script
+
+
+def test_notify_returns_false_on_oserror(monkeypatch):
+    def boom(*a, **k):
+        raise OSError("missing binary")
+
+    monkeypatch.setattr(hook.subprocess, "run", boom)
+    monkeypatch.setattr(hook.shutil, "which", lambda _: "/usr/bin/notify-send")
+    assert hook.notify("t", "b") is False
+
+
+def test_run_user_hook_reports_unmatched_quote(cfg):
+    bad = config.replace(cfg, on_complete='"/unterminated/path.sh')
+    assert "invalid command" in hook.run_user_hook(bad, {"path": "/tmp/a.iso"})
+
+
+def test_notify_linux_uses_notify_send_or_skips_when_absent(monkeypatch):
+    calls = []
+    monkeypatch.setattr(hook.sys, "platform", "linux")
+    monkeypatch.setattr(hook.shutil, "which", lambda name: None)
+    monkeypatch.setattr(hook.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    assert hook.notify("Title", "Body") is False
+    assert calls == []
+
+    monkeypatch.setattr(hook.shutil, "which", lambda name: "/usr/bin/notify-send")
+    monkeypatch.setattr(
+        hook.subprocess,
+        "run",
+        lambda argv, **kw: calls.append((argv, kw)) or types.SimpleNamespace(returncode=0),
+    )
+    assert hook.notify("Title", "Body") is True
+    assert calls[0][0] == ["notify-send", "Title", "Body"]
+    assert calls[0][1]["timeout"] == 5

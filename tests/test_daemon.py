@@ -89,10 +89,35 @@ def test_generation_ignores_corrupt_file(tmp_path):
 
 def test_aria2_args_include_rpc_secret_and_localhost(tmp_path, cfg):
     args = daemon.aria2_args(cfg, tmp_path, 6810, "abc")
+    conf = tmp_path / "rpc.conf"
     assert "--enable-rpc" in args
-    assert "--rpc-secret=abc" in args
+    assert not any(a.startswith("--rpc-secret=") for a in args)
+    assert f"--conf-path={conf}" in args
+    assert conf.read_text().strip() == "rpc-secret=abc"
+    assert stat.S_IMODE(conf.stat().st_mode) == 0o600
     assert "--rpc-listen-port=6810" in args
     assert "--rpc-listen-all=false" in args
+
+
+def test_hook_shims_quote_spaces_and_shell_metacharacters(tmp_path):
+    weird = tmp_path / "dir with spaces $(touch pwn)"
+    weird.mkdir()
+    complete, _ = daemon.write_hook_shims(weird, "/opt/my venv/bin/python")
+    body = complete.read_text()
+    assert "'/opt/my venv/bin/python'" in body
+    assert f"'{weird}'" in body
+
+
+def test_args_signature_ignores_input_file(tmp_path, cfg):
+    before = daemon.args_signature(daemon.aria2_args(cfg, tmp_path, 6810, "abc"))
+    (tmp_path / "session").write_text("")
+    after = daemon.args_signature(daemon.aria2_args(cfg, tmp_path, 6810, "abc"))
+    assert before == after
+
+
+def test_connect_if_running_returns_none_without_creating_secret(tmp_path):
+    assert daemon.connect_if_running(tmp_path) is None
+    assert not (tmp_path / "rpc.secret").exists()
 
 
 def test_aria2_args_never_use_stop_with_process(tmp_path, cfg):
@@ -279,3 +304,45 @@ def test_starting_the_daemon_prunes_the_session_first(tmp_path, cfg, monkeypatch
     monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: type("P", (), {"pid": 7})())
     daemon._spawn(cfg, tmp_path, daemon.PORT, "s")
     assert "a.iso" not in (tmp_path / "session").read_text()
+
+
+def test_probe_reports_foreign_when_non_aria2_holds_port(monkeypatch):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        port = held.getsockname()[1]
+        assert daemon._probe(port, "secret") == "foreign"
+
+
+def test_await_rpc_returns_false_immediately_when_process_exits():
+    import time
+
+    class Dead:
+        def poll(self):
+            return 1
+
+    start = time.monotonic()
+    assert daemon._await_rpc(1, "secret", 5.0, Dead()) is False
+    assert time.monotonic() - start < 1.0
+
+
+def test_adopt_or_spawn_terminates_hung_process_on_timeout(tmp_path, cfg, monkeypatch):
+    killed = []
+
+    class Hung:
+        pid = 9999
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(daemon.shutil, "which", lambda _: "/usr/bin/aria2c")
+    monkeypatch.setattr(daemon, "_probe", lambda port, secret: "free")
+    monkeypatch.setattr(daemon, "_bindable", lambda port: True)
+    monkeypatch.setattr(daemon, "_spawn", lambda c, s, port, sec: Hung())
+    monkeypatch.setattr(daemon, "_await_rpc", lambda port, sec, t, proc=None: False)
+    monkeypatch.setattr(daemon, "_terminate", lambda pid: killed.append(pid))
+    with pytest.raises(daemon.DaemonStartFailed):
+        daemon.ensure_running(cfg, tmp_path)
+    assert killed == [9999]

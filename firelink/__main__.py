@@ -2,10 +2,33 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import checksum, cli, config, daemon, install, legacy, routing, spotify, ytdlp
+from . import checksum, cli, config, daemon, install, legacy, routing
 from .config import CONFIG_FILE
 from .rpc import Aria2Error, Aria2Unreachable
-from .tui.preview import Request, run_preview
+
+
+def __getattr__(name: str):
+    if name == "ytdlp":
+        from . import ytdlp as ytdlp_mod
+
+        globals()["ytdlp"] = ytdlp_mod
+        return ytdlp_mod
+    if name == "spotify":
+        from . import spotify as spotify_mod
+
+        globals()["spotify"] = spotify_mod
+        return spotify_mod
+    if name in ("Request", "run_preview"):
+        from .tui.preview import Request, run_preview
+
+        globals()["Request"] = Request
+        globals()["run_preview"] = run_preview
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _lazy(name: str):
+    return globals()[name] if name in globals() else __getattr__(name)
 
 USAGE = """\
 firelink — download manager
@@ -31,12 +54,13 @@ firelink — download manager
   firelink kill --strays         find daemons older versions left behind
   firelink doctor                check the tools, config, proxy and daemon
   firelink limit [2M|off|auto]   show or set the global speed limit
+  firelink browser install       connect Chrome, Brave, Firefox and other browsers
   firelink completion <shell>    print a zsh, bash or fish completion script
 """
 
 SUBCOMMANDS = {
-    "ls", "history", "pause", "resume", "rm", "watch", "kill", "doctor", "limit", "completion",
-    "help",
+    "ls", "history", "pause", "resume", "rm", "watch", "kill", "doctor", "limit", "browser",
+    "completion", "help",
 }
 
 # Flags each subcommand understands. Anything else is a mistake worth saying so
@@ -100,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_youtube(cfg, urls: list[str], proxy: bool, interactive: bool) -> int:
     """YouTube needs yt-dlp: aria2 cannot resolve a watch page into streams."""
-    if not ytdlp.available():
+    if not _lazy("ytdlp").available():
         print(f"firelink: yt-dlp not found — run `{install.update_command()}`", file=sys.stderr)
         return 1
     if not interactive:
@@ -117,7 +141,7 @@ def _run_youtube(cfg, urls: list[str], proxy: bool, interactive: bool) -> int:
 
 def _run_spotify(cfg, urls: list[str], interactive: bool) -> int:
     """Spotify needs yt-dlp: the audio is fetched from YouTube, not Spotify."""
-    if not ytdlp.available():
+    if not _lazy("ytdlp").available():
         print(f"firelink: yt-dlp not found — run `{install.update_command()}`", file=sys.stderr)
         return 1
     if not interactive:
@@ -130,6 +154,35 @@ def _run_spotify(cfg, urls: list[str], interactive: bool) -> int:
     for line in lines:
         print(line)
     return 130 if cancelled else 0
+
+
+def _run_yt_command(command: str, job_id: str, state: Path) -> int:
+    from . import ytjob, ytqueue
+
+    if not ytjob.valid_id(job_id):
+        print(f"firelink: invalid YouTube job id: {job_id}", file=sys.stderr)
+        return 1
+    yard = state / "yt"
+    job_file = yard / f"{job_id}.json"
+    if not job_file.exists():
+        print(f"firelink: no such YouTube job: {job_id}", file=sys.stderr)
+        return 1
+    if command == "rm":
+        ytjob.delete(yard, job_id)
+        return 0
+    try:
+        job = ytjob.read(job_file)
+    except (OSError, ValueError) as exc:
+        print(f"firelink: {exc}", file=sys.stderr)
+        return 1
+    if command == "pause":
+        ytjob.pause(yard, job)
+        return 0
+    if command == "resume":
+        ytqueue.resume(job, state)
+        return 0
+    print(f"firelink: unknown command for media job: {command}", file=sys.stderr)
+    return 1
 
 
 def _run_limit(cfg, rest: list[str]) -> int:
@@ -154,6 +207,12 @@ def _run(args: list[str]) -> int:
     if args and args[0] in ("-h", "--help", "help"):
         print(USAGE)
         return 0
+
+    if args and args[0] == "browser-host":
+        # Started by the browser, which reads its stdout as the reply channel.
+        from . import browser
+
+        return browser.host_main(sys.stdin.buffer, sys.stdout.buffer, CONFIG_FILE, config.STATE_DIR)
 
     if args and args[0] == "completion":
         # Before the config and the folders: Homebrew runs this at build time.
@@ -181,6 +240,8 @@ def _run(args: list[str]) -> int:
     else:
         opts = _add_parser().parse_args(args)
         preview, proxy, headers = opts.preview, opts.proxy, opts.headers
+        if any(any(ch in h for ch in ("\r", "\n", "\x00")) for h in headers):
+            raise ArgError("header cannot contain newlines")
         if opts.digest:
             # Checked here, because aria2 refuses a bad one with "we
             # encountered a problem" and no word on which part was wrong.
@@ -216,10 +277,47 @@ def _run(args: list[str]) -> int:
     if command == "limit":
         return _run_limit(cfg, args[1:])
 
+    if command == "browser":
+        from . import browser
+
+        return browser.cmd_browser(args[1:])
+
     if command == "history":
         # Reading a file needs no daemon, and starting one to print it would be
         # a slow surprise for a command that only looks at the past.
         return cli.cmd_history(cfg, config.STATE_DIR / "history.jsonl", args[1:])
+
+    if command in ("ls", "pause", "resume", "rm", "kill"):
+        if command == "rm" and len(args) < 2:
+            print("firelink: rm needs a gid", file=sys.stderr)
+            return 1
+        if command in ("pause", "resume", "rm") and len(args) > 1 and args[1].startswith("yt-"):
+            return _run_yt_command(command, args[1], config.STATE_DIR)
+        client = daemon.connect_if_running(config.STATE_DIR)
+        if command == "ls":
+            query = " ".join(a for a in args[1:] if not a.startswith("-"))
+            return cli.cmd_ls(
+                cfg,
+                client,
+                use_color=sys.stdout.isatty(),
+                query=query,
+                as_json="--json" in args,
+                state=config.STATE_DIR,
+            )
+        if command == "kill":
+            if client is None:
+                daemon.clear_pid(config.STATE_DIR)
+                print("  daemon is not running")
+                return 0
+            return cli.cmd_kill(client, config.STATE_DIR)
+        if client is None:
+            print("firelink: daemon is not running", file=sys.stderr)
+            return 1
+        if command == "pause":
+            return cli.cmd_pause(args[1] if len(args) > 1 else "all", client)
+        if command == "resume":
+            return cli.cmd_resume(args[1] if len(args) > 1 else "all", client)
+        return cli.cmd_rm(args[1], client)
 
     try:
         client = daemon.ensure_running(cfg)
@@ -230,26 +328,6 @@ def _run(args: list[str]) -> int:
         print(f"firelink: {exc}", file=sys.stderr)
         return 1
 
-    if command == "ls":
-        query = " ".join(a for a in args[1:] if not a.startswith("-"))
-        return cli.cmd_ls(
-            cfg,
-            client,
-            use_color=sys.stdout.isatty(),
-            query=query,
-            as_json="--json" in args,
-        )
-    if command == "pause":
-        return cli.cmd_pause(args[1] if len(args) > 1 else "all", client)
-    if command == "resume":
-        return cli.cmd_resume(args[1] if len(args) > 1 else "all", client)
-    if command == "rm":
-        if len(args) < 2:
-            print("firelink: rm needs a gid", file=sys.stderr)
-            return 1
-        return cli.cmd_rm(args[1], client)
-    if command == "kill":
-        return cli.cmd_kill(client, config.STATE_DIR)
     if command == "watch":
         from . import watch
 
@@ -258,13 +336,15 @@ def _run(args: list[str]) -> int:
     if urls:
         # Split before ytdlp is asked: the audio comes from YouTube, but the
         # address that names the track is Spotify's and only this path reads it.
-        songs = [u for u in urls if spotify.is_spotify(u)]
+        spotify_mod = _lazy("spotify")
+        songs = [u for u in urls if spotify_mod.is_spotify(u)]
         urls = [u for u in urls if u not in songs]
         if songs:
             rc = _run_spotify(cfg, songs, preview and sys.stdout.isatty())
             if rc or not urls:
                 return rc
-        tube = [u for u in urls if ytdlp.handles(u)]
+        ytdlp_mod = _lazy("ytdlp")
+        tube = [u for u in urls if ytdlp_mod.handles(u)]
         urls = [u for u in urls if u not in tube]
         if tube:
             rc = _run_youtube(cfg, tube, proxy, preview and sys.stdout.isatty())
@@ -285,17 +365,18 @@ def _run(args: list[str]) -> int:
                 urls, cfg, client, explicit_dir, proxy=proxy, headers=headers, digest=digest
             )
             if gids:
-                lines, _cancelled = run_preview(cfg, client, gids=gids)
+                lines, _cancelled = _lazy("run_preview")(cfg, client, gids=gids)
                 for line in lines:
                     print(line)
             return rc
 
+        request_cls = _lazy("Request")
         pending = []
         for url in urls:
             name = routing.filename_from_url(url)
             resolved = routing.resolve(url, name, cfg)
             where = explicit_dir if explicit_dir is not None else resolved.path
-            pending.append(Request(url, name or url, where, resolved.category))
+            pending.append(request_cls(url, name or url, where, resolved.category))
 
         outcome = {"rc": 0}
 
@@ -307,7 +388,7 @@ def _run(args: list[str]) -> int:
             outcome["rc"] = rc
             return gids
 
-        lines, cancelled = run_preview(
+        lines, cancelled = _lazy("run_preview")(
             cfg, client, pending=pending, queue=queue, pick_paths=explicit_dir is None
         )
         for line in lines:

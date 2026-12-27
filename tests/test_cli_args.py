@@ -139,10 +139,10 @@ def test_kill_still_takes_strays(monkeypatch):
 
 def test_ls_still_takes_a_name(monkeypatch):
     seen = {}
-    monkeypatch.setattr(entry.daemon, "ensure_running", lambda *a, **k: object())
+    monkeypatch.setattr(entry.daemon, "connect_if_running", lambda *a, **k: object())
     monkeypatch.setattr(
         entry.cli, "cmd_ls",
-        lambda cfg, client, use_color, query="", as_json=False: seen.update(query=query) or 0,
+        lambda cfg, client, use_color, query="", as_json=False, state=None: seen.update(query=query) or 0,
     )
     assert entry.main(["ls", "ubuntu"]) == 0
     assert seen["query"] == "ubuntu"

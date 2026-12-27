@@ -3,17 +3,20 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 from . import config as config_module
 from .config import STATE_DIR, Config
-from .filelock import held
+from .filelock import atomic_write, beside, held
 from .rpc import Aria2, Aria2Error, Aria2Unreachable
 
 # One port, fixed. Roaming to the next free port when this one was busy is how
@@ -60,11 +63,12 @@ class DaemonStartFailed(Exception):
 
 
 def read_secret(state: Path) -> str:
-    state.mkdir(parents=True, exist_ok=True)
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
     target = state / "rpc.secret"
     if not target.exists():
-        target.write_text(secrets.token_urlsafe(32))
-        target.chmod(0o600)
+        with held(beside(target)):
+            if not target.exists():
+                atomic_write(target, secrets.token_urlsafe(32), mode=0o600)
     return target.read_text().strip()
 
 
@@ -84,8 +88,7 @@ def read_pid(state: Path) -> int:
 
 
 def write_pid(state: Path, pid: int) -> None:
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "daemon.pid").write_text(str(pid))
+    atomic_write(state / "daemon.pid", str(pid))
 
 
 def clear_pid(state: Path) -> None:
@@ -126,8 +129,32 @@ def _terminate(pid: int, wait: float = 5.0) -> None:
 
 
 def write_port(state: Path, port: int) -> None:
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "port").write_text(str(port))
+    atomic_write(state / "port", str(port))
+
+
+def _write_atomic(target: Path, content: str, mode: int, prefix: str) -> None:
+    try:
+        if target.exists() and stat.S_IMODE(target.stat().st_mode) == mode and target.read_text() == content:
+            return
+    except OSError:
+        pass
+    fd, raw_staging = tempfile.mkstemp(dir=target.parent, prefix=prefix)
+    staging = Path(raw_staging)
+    try:
+        os.chmod(staging, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(staging, target)
+    except Exception:
+        staging.unlink(missing_ok=True)
+        raise
+
+
+def write_rpc_conf(state: Path, secret: str) -> Path:
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    target = state / "rpc.conf"
+    _write_atomic(target, f"rpc-secret={secret}\n", 0o600, ".rpc.conf.")
+    return target
 
 
 def write_hook_shims(state: Path, python: str) -> tuple[Path, Path]:
@@ -136,10 +163,13 @@ def write_hook_shims(state: Path, python: str) -> tuple[Path, Path]:
     written = []
     for mode in ("complete", "error"):
         target = hooks / f"{mode}.sh"
-        target.write_text(
-            _SHIM.format(python=python, mode=mode, state=state, config=_config_path())
+        content = _SHIM.format(
+            python=shlex.quote(python),
+            mode=mode,
+            state=shlex.quote(str(state)),
+            config=shlex.quote(str(_config_path())),
         )
-        target.chmod(0o755)
+        _write_atomic(target, content, 0o755, f".{mode}.sh.")
         written.append(target)
     return written[0], written[1]
 
@@ -152,9 +182,10 @@ def read_generation(state: Path) -> int:
 
 
 def bump_generation(state: Path) -> int:
-    state.mkdir(parents=True, exist_ok=True)
-    value = read_generation(state) + 1
-    (state / "generation").write_text(str(value))
+    target = state / "generation"
+    with held(beside(target)):
+        value = read_generation(state) + 1
+        atomic_write(target, str(value))
     return value
 
 
@@ -217,9 +248,7 @@ def prune_failed(state: Path) -> int:
     kept = [block for block in blocks if not _already_failed(block, gids, urls)]
     if len(kept) == len(blocks):
         return 0
-    staging = session.with_name("session.pruning")
-    staging.write_text("".join("\n".join(block) + "\n" for block in kept))
-    staging.replace(session)
+    atomic_write(session, "".join("\n".join(block) + "\n" for block in kept))
     return len(blocks) - len(kept)
 
 
@@ -240,12 +269,13 @@ def quarantine_session(state: Path) -> Path | None:
 
 def aria2_args(cfg: Config, state: Path, port: int, secret: str) -> list[str]:
     complete, error = write_hook_shims(state, sys.executable)
+    conf = write_rpc_conf(state, secret)
     args = [
         "aria2c",
         "--enable-rpc",
         "--rpc-listen-all=false",
         f"--rpc-listen-port={port}",
-        f"--rpc-secret={secret}",
+        f"--conf-path={conf}",
         "--continue=true",
         "--auto-file-renaming=true",
         "--allow-overwrite=false",
@@ -298,7 +328,7 @@ def _probe(port: int, secret: str) -> str:
     except Aria2Error:
         return "foreign"
     except Aria2Unreachable:
-        return "free"
+        return "free" if _bindable(port) else "foreign"
 
 
 def _bindable(port: int) -> bool:
@@ -324,11 +354,11 @@ def _wait_bindable(port: int, timeout: float) -> bool:
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
-        time.sleep(0.1)
 
 
 def args_signature(args: list[str]) -> str:
-    return hashlib.sha1("\n".join(args).encode()).hexdigest()
+    filtered = [arg for arg in args if not arg.startswith("--input-file=")]
+    return hashlib.sha1("\n".join(filtered).encode(), usedforsecurity=False).hexdigest()
 
 
 def read_signature(state: Path) -> str:
@@ -339,8 +369,7 @@ def read_signature(state: Path) -> str:
 
 
 def write_signature(state: Path, value: str) -> None:
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "args.sha").write_text(value)
+    atomic_write(state / "args.sha", value)
 
 
 def stop_if_stale(cfg: Config, state: Path, secret: str, client) -> bool:
@@ -369,9 +398,13 @@ def stop_if_stale(cfg: Config, state: Path, secret: str, client) -> bool:
     return True
 
 
-def _spawn(cfg: Config, state: Path, port: int, secret: str) -> None:
-    state.mkdir(parents=True, exist_ok=True)
+def _spawn(cfg: Config, state: Path, port: int, secret: str) -> subprocess.Popen:
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
     prune_failed(state)
+    if not (state / "session").exists():
+        from . import started
+
+        started.prune(state, [])
     write_signature(state, args_signature(aria2_args(cfg, state, port, secret)))
     with open(state / "spawn.log", "wb") as log:
         process = subprocess.Popen(
@@ -387,6 +420,7 @@ def _spawn(cfg: Config, state: Path, port: int, secret: str) -> None:
     from . import schedule
 
     schedule.start_if_needed(cfg, state, _config_path())
+    return process
 
 
 _LISTEN_PORT = re.compile(r"--rpc-listen-port=(\d+)")
@@ -490,6 +524,20 @@ def _retire_wanderer(state: Path, secret: str) -> None:
     _wait_bindable(previous, 5.0)
 
 
+def connect_if_running(state: Path | None = None) -> Aria2 | None:
+    where = STATE_DIR if state is None else state
+    secret_file = where / "rpc.secret"
+    if not secret_file.exists():
+        return None
+    try:
+        secret = secret_file.read_text().strip()
+    except OSError:
+        return None
+    if not secret or _probe(PORT, secret) != "ours":
+        return None
+    return Aria2("127.0.0.1", PORT, secret, state=where)
+
+
 def ensure_running(cfg: Config, state: Path | None = None) -> Aria2:
     client = _ensure_running(cfg, state)
 
@@ -542,20 +590,32 @@ def _adopt_or_spawn(cfg: Config, state: Path) -> Aria2:
             f"stop it, or run `firelink kill --strays` to see what is listening"
         )
 
-    _spawn(cfg, state, PORT, secret)
-    if _await_rpc(PORT, secret, 5.0):
+    process = _spawn(cfg, state, PORT, secret)
+    ready = (
+        _await_rpc(PORT, secret, 5.0)
+        if process is None
+        else _await_rpc(PORT, secret, 5.0, process)
+    )
+    if ready:
         write_port(state, PORT)
         return Aria2("127.0.0.1", PORT, secret, state=state)
 
+    if process is not None and process.poll() is None:
+        _terminate(process.pid)
+    clear_pid(state)
     kept = quarantine_session(state)
     moved = f"\nthe queue was moved to {kept} — move it back to session to restore it" if kept else ""
     raise DaemonStartFailed(f"aria2c did not answer within 5s\n{_tail_log(state)}{moved}")
 
 
-def _await_rpc(port: int, secret: str, timeout: float) -> bool:
+def _await_rpc(
+    port: int, secret: str, timeout: float, process: subprocess.Popen | None = None
+) -> bool:
     client = Aria2("127.0.0.1", port, secret, timeout=1.0)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            return False
         try:
             client.get_version()
             return True

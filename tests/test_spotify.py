@@ -356,3 +356,27 @@ def test_a_rejected_credential_says_why_instead_of_advising_to_set_it(monkeypatc
     assert "401 Unauthorized" in listing.api_error
     assert "401 Unauthorized" in spotify.listing_notes(listing)[0]
     assert spotify.TRUNCATION_ADVICE not in spotify.listing_notes(listing)
+
+
+def test_api_album_carries_album_name_and_cover_on_tracks(monkeypatch):
+    def fake_open(request, timeout=0):
+        url = request.full_url
+        if "accounts.spotify.com" in url:
+            return Fake(json.dumps({"access_token": "tok"}))
+        if url.endswith("/albums/alb1"):
+            return Fake(json.dumps({
+                "name": "Great Album",
+                "images": [{"url": "https://img/big", "width": 640}],
+                "tracks": {
+                    "items": [{"name": "T1", "duration_ms": 1000, "artists": [{"name": "A"}], "track_number": 1}],
+                    "next": None,
+                },
+            }))
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(spotify.urllib.request, "urlopen", fake_open)
+    cfg = replace(config.defaults(), spotify_id="a", spotify_secret="b")
+    tracks = spotify.api_tracks("album", "alb1", cfg)
+    assert len(tracks) == 1
+    assert tracks[0].album == "Great Album"
+    assert tracks[0].cover == "https://img/big"

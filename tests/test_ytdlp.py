@@ -194,7 +194,7 @@ def test_the_clipboard_watcher_catches_a_site_that_was_never_listed(monkeypatch)
     monkeypatch.setattr(watch.ytdlp, "available", lambda: True)
 
     caught = []
-    monkeypatch.setattr(watch, "_catch_youtube", lambda url, cfg: caught.append(url) or True)
+    monkeypatch.setattr(watch, "catch_youtube", lambda url, cfg: caught.append(url) or True)
     watch.poll_once("https://fake.test/track", deque(maxlen=8), None, None)
     assert caught == ["https://fake.test/track"]
 

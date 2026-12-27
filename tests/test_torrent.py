@@ -712,3 +712,19 @@ def test_a_torrent_row_is_labelled_a_torrent(sandbox_cfg):
         "bittorrent": {"mode": "single", "info": {"name": "debian.iso"}},
     }
     assert row_from_status(item, sandbox_cfg).category.name == "torrents"
+
+
+def test_torrent_name_and_target_block_path_traversal(tmp_path):
+    evil = {"bittorrent": {"mode": "multi", "info": {"name": "../../etc/passwd"}}}
+    assert torrent.name_of(evil) == "passwd"
+    assert torrent.target(evil, tmp_path) == tmp_path / "passwd"
+    abs_evil = {"bittorrent": {"mode": "multi", "info": {"name": "/tmp/evil"}}}
+    assert torrent.target(abs_evil, tmp_path) == tmp_path / "evil"
+    dot_evil = {"bittorrent": {"mode": "multi", "info": {"name": ".."}}}
+    assert torrent.name_of(dot_evil) == ""
+    assert torrent.target(dot_evil, tmp_path) == tmp_path
+    single_evil = {
+        "files": [{"path": "/tmp/../../etc/passwd"}],
+        "bittorrent": {"mode": "single", "info": {}},
+    }
+    assert torrent.target(single_evil, tmp_path) == tmp_path

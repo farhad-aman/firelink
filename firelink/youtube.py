@@ -45,6 +45,10 @@ def is_youtube(url: str) -> bool:
     return host in _HOSTS
 
 
+def cookies_for(url: str, cookies_from: str) -> str:
+    return cookies_from if cookies_from and is_youtube(url) else ""
+
+
 def burns_in(choices: Choices) -> bool:
     """Hard subtitles need an ffmpeg pass after yt-dlp is done."""
     return choices.subs == "hard"

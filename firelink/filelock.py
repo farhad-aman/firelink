@@ -1,4 +1,6 @@
 import fcntl
+import os
+import secrets
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -30,12 +32,17 @@ def held(target: Path) -> Generator[None]:
     hold through a second open would wait on the first for ever.
     """
     with _registry:
-        holding = _holdings.setdefault(str(target), _Holding())
+        holding = _holdings.setdefault(str(target.resolve()), _Holding())
     with holding.within:
         if holding.depth == 0:
             target.parent.mkdir(parents=True, exist_ok=True)
-            holding.handle = open(target, "a")
-            fcntl.flock(holding.handle, fcntl.LOCK_EX)
+            handle = open(target, "a")  # noqa: SIM115
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            except BaseException:
+                handle.close()
+                raise
+            holding.handle = handle
         holding.depth += 1
         try:
             yield
@@ -45,6 +52,25 @@ def held(target: Path) -> Generator[None]:
                 fcntl.flock(holding.handle, fcntl.LOCK_UN)
                 holding.handle.close()
                 holding.handle = None
+
+
+def atomic_write(
+    path: Path, text: str, *, mode: int | None = None, suffix: str = ".tmp"
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}{suffix}")
+    try:
+        if mode is None:
+            staging.write_text(text, encoding="utf-8")
+        else:
+            fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+            os.chmod(staging, mode)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        staging.replace(path)
+    except Exception:
+        staging.unlink(missing_ok=True)
+        raise
 
 
 def beside(path: Path) -> Path:

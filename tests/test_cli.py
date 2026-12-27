@@ -703,3 +703,135 @@ def test_history_leaves_time_out_for_old_records_without_one(sandbox_cfg, tmp_pa
     log = write_history(tmp_path, [hist(seconds=0, avg_bps=0)])
     cli.cmd_history(sandbox_cfg, log, [])
     assert "0s" not in capsys.readouterr().out
+
+
+def test_cmd_add_overwrite_with_no_filename_never_evicts_directory(sandbox_cfg, tmp_path, monkeypatch):
+    from firelink import duplicates
+
+    evicted = []
+    monkeypatch.setattr(cli, "evict", lambda client, target: evicted.append(target))
+    client = FakeClient()
+    cli.cmd_add(["https://e.com/"], sandbox_cfg, client, tmp_path, decisions=[duplicates.OVERWRITE])
+    assert evicted == []
+
+
+def test_cmd_add_sanitizes_header_newlines(sandbox_cfg):
+    resolution = routing.resolve("https://e.com/a.iso", "a.iso", sandbox_cfg)
+    options = cli.add_options(sandbox_cfg, resolution, headers=["X-A: 1\r\nX-B: 2\x00", "   \r\n  "])
+    assert options["header"] == ["X-A: 1X-B: 2"]
+
+
+def test_cmd_rm_forgets_an_errored_download(sandbox_cfg):
+    from firelink.rpc import Aria2Error
+
+    class ErroringClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.forgotten = []
+
+        def remove(self, gid):
+            raise Aria2Error(1, "not active")
+
+        def tell_status(self, gid):
+            return {"gid": gid, "status": "error"}
+
+        def remove_download_result(self, gid):
+            self.forgotten.append(gid)
+
+    client = ErroringClient()
+    assert cli.cmd_rm("g1", client) == 0
+    assert client.forgotten == ["g1"]
+
+
+def test_looks_like_url_is_case_insensitive():
+    assert cli.looks_like_url("HTTPS://example.com/file.zip") is True
+    assert cli.looks_like_url("MAGNET:?xt=urn:btih:abc") is True
+    assert cli.looks_like_url("FILE.TORRENT") is True
+
+
+def test_cmd_add_outname_routes_and_rejects_traversal(sandbox_cfg, tmp_path, capsys):
+    client = FakeClient()
+    rc, _gids = cli.cmd_add(
+        ["https://cdn.example.com/download?id=1"],
+        sandbox_cfg,
+        client,
+        None,
+        outname="report.pdf",
+    )
+    assert rc == 0
+    opts = client.added[0][1]
+    assert opts["out"] == "report.pdf"
+    assert opts["dir"] == str(sandbox_cfg.categories["docs"].dir)
+    assert "report.pdf" in capsys.readouterr().out
+
+    client2 = FakeClient()
+    cli.cmd_add(
+        ["https://cdn.example.com/download?id=2"],
+        sandbox_cfg,
+        client2,
+        tmp_path,
+        outname="../evil.pdf",
+    )
+    assert "out" not in client2.added[0][1]
+
+    client3 = FakeClient()
+    cli.cmd_add(
+        ["https://e.com/a", "https://e.com/b"],
+        sandbox_cfg,
+        client3,
+        tmp_path,
+        outname="single.pdf",
+    )
+    assert all("out" not in call[1] for call in client3.added)
+
+
+def test_cmd_ls_uses_multicall_and_get_options(sandbox_cfg, capsys):
+    class MulticallClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+            self.active = [
+                {
+                    "gid": "g1",
+                    "status": "active",
+                    "totalLength": "100",
+                    "completedLength": "50",
+                    "downloadSpeed": "10",
+                    "connections": "1",
+                    "files": [{"path": "/tmp/a.iso", "uris": [{"uri": "https://e.com/a.iso"}]}],
+                },
+                {
+                    "gid": "g2",
+                    "status": "active",
+                    "totalLength": "200",
+                    "completedLength": "100",
+                    "downloadSpeed": "20",
+                    "connections": "1",
+                    "files": [{"path": "/tmp/b.iso", "uris": [{"uri": "https://e.com/b.iso"}]}],
+                },
+            ]
+
+        def multicall(self, calls):
+            self.calls.append(calls)
+            return [[self.active], [[]], [[]]]
+
+        def get_options(self, gids):
+            return {gid: {"all-proxy": "http://127.0.0.1:2080"} for gid in gids}
+
+    client = MulticallClient()
+    assert cli.cmd_ls(sandbox_cfg, client, False, as_json=True) == 0
+    assert len(client.calls) == 1
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 2
+    assert '"proxy": true' in out[0]
+
+
+def test_cmd_ls_includes_youtube_jobs_without_aria2_client(sandbox_cfg, tmp_path, capsys):
+    from firelink import youtube, ytjob
+
+    job = ytjob.new_job("https://youtu.be/abc", tmp_path / "dest", youtube.DEFAULTS)
+    job.update(status="active", title="Demo Clip", total=1000, done=500, speed=100)
+    ytjob.save(tmp_path / "yt", job)
+    assert cli.cmd_ls(sandbox_cfg, None, False, state=tmp_path) == 0
+    out = capsys.readouterr().out
+    assert job["id"] in out and "Demo Clip" in out

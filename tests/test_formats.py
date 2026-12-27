@@ -192,3 +192,8 @@ def test_a_missing_yt_dlp_is_no_offer(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", missing)
     assert formats.probe("https://e.test/x") is None
+
+
+def test_automatic_captions_are_merged_with_subtitles():
+    info = dict(SOUNDCLOUD, subtitles={"en": [{}]}, automatic_captions={"fa": [{}], "en": [{}]})
+    assert formats.parse(info).subtitles == ("en", "fa")

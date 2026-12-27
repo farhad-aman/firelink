@@ -231,3 +231,89 @@ def test_a_crashing_supervisor_records_why_and_gives_its_slot_back(tmp_path, mon
     assert "cover art server hung up" in saved["error"]
     assert "RuntimeError" in (yard / f"{job['id']}.log").read_text()
     assert ytqueue.running(yard) == 0
+
+
+def test_run_skips_probe_when_already_probed(tmp_path, monkeypatch):
+    from firelink import config, youtube, ytjob
+
+    yard = tmp_path / "yt"
+    job = ytjob.new_job("https://youtu.be/x", tmp_path / "dest", youtube.DEFAULTS)
+    job.update(title="", total=0, probed=True)
+    ytjob.save(yard, job)
+
+    class DoneProc:
+        pid = 1
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+    monkeypatch.setattr(ytrun, "probe", lambda *a, **k: pytest.fail("probed twice"))
+    monkeypatch.setattr(ytrun.subprocess, "Popen", lambda *a, **k: DoneProc())
+    monkeypatch.setattr(ytrun, "finalize", lambda *a, **k: job)
+    ytrun._run(yard, dict(job), config.defaults())
+
+
+def test_stop_escalates_to_sigkill_on_timeout(monkeypatch):
+    import signal
+    import subprocess
+
+    signals = []
+
+    class HungProc:
+        pid = 4242
+
+        def __init__(self):
+            self.waits = 0
+
+        def terminate(self):
+            signals.append("terminate")
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("yt-dlp", timeout)
+            return 0
+
+        def kill(self):
+            signals.append("kill")
+
+    monkeypatch.setattr(ytrun.ytjob, "stop_tree", lambda pid: signals.append(("stop_tree", pid)))
+    monkeypatch.setattr(ytrun.os, "killpg", lambda pid, sig: signals.append(("killpg", pid, sig)))
+    ytrun._stop(HungProc())
+    assert ("killpg", 4242, signal.SIGKILL) in signals
+
+
+def test_effective_limit_picks_tighter_rate(tmp_path, monkeypatch):
+    from firelink import config, schedule
+
+    yard = tmp_path / "yt"
+    yard.mkdir()
+    base = config.defaults()
+    cfg = config.replace(base, limits=config.replace(base.limits, per_download="2M"))
+
+    monkeypatch.setattr(schedule, "effective", lambda state, c, m: ("500K", "override"))
+    assert ytrun._effective_limit(yard, cfg) == "500K"
+    monkeypatch.setattr(schedule, "effective", lambda state, c, m: ("5M", "override"))
+    assert ytrun._effective_limit(yard, cfg) == "2M"
+    monkeypatch.setattr(schedule, "effective", lambda state, c, m: ("0", "none"))
+    assert ytrun._effective_limit(yard, cfg) == "2M"
+
+
+def test_finalize_clears_stored_headers(tmp_path, monkeypatch):
+    from firelink import config, youtube, ytjob
+
+    yard = tmp_path / "yt"
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    landed = dest / "clip.mp4"
+    landed.write_bytes(b"video")
+    job = ytjob.new_job("https://youtu.be/x", dest, youtube.DEFAULTS, headers=["Cookie: sid=secret"])
+    ytjob.save(yard, job)
+    ytjob.result_marker(yard, job).write_text(f"{landed}\n")
+
+    monkeypatch.setattr(ytrun, "after_complete", lambda *a, **k: None)
+    monkeypatch.setattr(ytrun, "notify", lambda *a, **k: None)
+    ytrun.finalize(yard, job, 0, config.defaults())
+    saved = ytjob.read(yard / f"{job['id']}.json")
+    assert saved["headers"] == []

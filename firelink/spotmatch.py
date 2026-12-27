@@ -24,7 +24,7 @@ JUNK = frozenset(
     }
 )
 
-_WORD = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,7 @@ def score(track, candidate) -> Scored | None:
     topic = _is_topic(candidate)
     official = _is_official(track, candidate)
     points = 0
-    if topic:
+    if topic and official:
         points += 50
     elif official:
         points += 35
@@ -87,11 +87,12 @@ def score(track, candidate) -> Scored | None:
 
     intruders = (offered & JUNK) - wanted
     points -= 40 * len(intruders)
+    title_ok = (not wanted) or bool(wanted & offered)
 
     return Scored(
         candidate=candidate,
         points=points,
-        confident=gap <= EXACT_SECONDS and (topic or official) and not intruders,
+        confident=gap <= EXACT_SECONDS and official and not intruders and title_ok,
     )
 
 

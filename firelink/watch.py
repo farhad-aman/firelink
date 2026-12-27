@@ -3,8 +3,20 @@ import sys
 import time
 from collections import deque
 from pathlib import Path
+from urllib.parse import urlparse
 
-from . import cli, duplicates, history, instance, routing, spotify, theme, ytdlp, youtube
+from . import (
+    cli,
+    duplicates,
+    history,
+    instance,
+    platform,
+    routing,
+    spotify,
+    theme,
+    youtube,
+    ytdlp,
+)
 from .config import STATE_DIR, Config
 from .destinations import ensure_writable
 from .rpc import Aria2Error, Aria2Unreachable
@@ -20,9 +32,12 @@ def is_downloadable(text: str) -> bool:
 
 
 def read_clipboard() -> str:
+    cmd = platform.clipboard_read_command()
+    if cmd is None:
+        return ""
     try:
         return subprocess.run(
-            ["pbpaste"], capture_output=True, text=True, check=False, timeout=2
+            cmd, capture_output=True, text=True, check=False, timeout=2
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -53,7 +68,7 @@ def poll_once(text: str, seen: deque, cfg: Config, client) -> bool:
         print(f"  {_g('⏭', cfg)}  skipped  {value}  — Spotify needs a confirmed match; run `firelink <url>`")
         return False
     if ytdlp.handles(value):
-        return _catch_youtube(value, cfg)
+        return catch_youtube(value, cfg)
 
     name = routing.filename_from_url(value)
     resolution = routing.resolve(value, name, cfg)
@@ -88,15 +103,19 @@ def poll_once(text: str, seen: deque, cfg: Config, client) -> bool:
     return True
 
 
-def _catch_youtube(url: str, cfg: Config) -> bool:
+def catch_youtube(
+    url: str,
+    cfg: Config,
+    headers: list[str] | tuple[str, ...] = (),
+    state: Path | None = None,
+) -> bool:
     """aria2 cannot resolve a watch page into streams — left to it, a caught
-    YouTube link is saved as the HTML of the page."""
+    media link is saved as the HTML of the page."""
     if not ytdlp.available():
         print(f"  {_g('⚠', cfg)}  skipped  {url}  — yt-dlp not found")
         return False
 
-    from . import ytjob, ytrun
-    from .tui import ytflow
+    from . import ytjob, ytqueue, ytrun
 
     if not ytjob.ffmpeg_available():
         # Otherwise the streams come down and the last step fails, leaving a
@@ -110,11 +129,13 @@ def _catch_youtube(url: str, cfg: Config) -> bool:
         routing.video_destination(cfg),
         youtube.DEFAULTS,
         cfg.proxy if routing.through_proxy(url, cfg) else "",
-        cfg.cookies_from,
+        youtube.cookies_for(url, cfg.cookies_from),
+        headers=headers,
     )
-    print(f"  {_g('⏳', cfg)} asking YouTube about  {url}")
+    site = "YouTube" if youtube.is_youtube(url) else (urlparse(url).hostname or "site")
+    print(f"  {_g('⏳', cfg)} asking {site} about  {url}")
     try:
-        title, filename, total = ytrun.probe(job, cfg.probe_timeout)
+        title, filename, total = ytrun._call_probe(job, cfg.probe_timeout, cfg)
     except ytrun.ProbeFailed as exc:
         # Queuing blind would let yt-dlp find the file already there and do
         # nothing, which is exactly the silence this check exists to remove.
@@ -127,9 +148,10 @@ def _catch_youtube(url: str, cfg: Config) -> bool:
 
     job["title"] = title
     job["total"] = total
+    job["probed"] = True
     # Under the cap, like anything else queued in bulk: copying ten links used
     # to start ten supervisors at once, each pulling a video at full speed.
-    started = ytflow.spawn(job, cap=cfg.general.max_concurrent)
+    started = ytqueue.start(job, state=state, cap=cfg.general.max_concurrent)
     via = f"  {_g('🌐', cfg)} via proxy" if job["proxy"] else ""
     icon = theme.category_icon(category, cfg)
     verb = "caught" if started else "queued"
@@ -171,7 +193,7 @@ def _watch(cfg, client, interval, reader, iterations) -> int:
     source = reader or read_clipboard
     seen: deque = deque(maxlen=20)
     print("  watching clipboard — Ctrl-C to stop")
-    print("  YouTube links are taken at best quality; run `firelink <url>` to choose")
+    print("  video/media links are taken at best quality; run `firelink <url>` to choose")
     count = 0
     swept = 0.0
     try:

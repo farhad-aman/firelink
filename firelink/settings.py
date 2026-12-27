@@ -1,9 +1,9 @@
+import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .config import Config, parse_duration
-from .destinations import ensure_writable
 from .theme import THEMES
 
 _RATE = re.compile(r"^(\d+[KMG]?|off)$", re.IGNORECASE)
@@ -100,7 +100,7 @@ ATTRIBUTE = {
     ("limits", "connections"): lambda cfg: cfg.limits.connections,
     ("limits", "splits"): lambda cfg: cfg.limits.splits,
     ("limits", "min_split"): lambda cfg: cfg.limits.min_split,
-    ("limits", "per_download"): lambda cfg: cfg.limits.per_download or "off",
+    ("limits", "per_download"): lambda cfg: "off" if cfg.limits.per_download in ("", "0") else cfg.limits.per_download,
     ("youtube", "cookies_from"): lambda cfg: cfg.cookies_from,
     ("youtube", "probe_timeout"): lambda cfg: f"{cfg.probe_timeout}s",
     ("youtube", "newest"): lambda cfg: cfg.newest,
@@ -144,6 +144,17 @@ def render(value) -> str:
     return str(value)
 
 
+def _writable_target(where: Path) -> bool:
+    if where.exists():
+        return where.is_dir() and os.access(where, os.W_OK | os.X_OK)
+    parent = where
+    while not parent.exists():
+        if parent == parent.parent:
+            return False
+        parent = parent.parent
+    return parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
+
+
 def parse(field: Field, raw: str):
     text = raw.strip()
     if field.kind == "choice":
@@ -157,7 +168,10 @@ def parse(field: Field, raw: str):
     if field.kind == "int":
         if not text.isdigit() or int(text) < 1:
             raise Invalid("a whole number, 1 or more")
-        return int(text)
+        value = int(text)
+        if field.path == ("limits", "connections") and value > 16:
+            raise Invalid("aria2 allows at most 16 connections per server")
+        return value
     if field.kind == "rate":
         if not _RATE.match(text):
             raise Invalid("a size like 500K, 2M, 1G — or off")
@@ -174,7 +188,7 @@ def parse(field: Field, raw: str):
         return text
     if field.kind == "path":
         where = Path(text).expanduser()
-        if not ensure_writable(where):
+        if not _writable_target(where):
             raise Invalid(f"cannot write to {where}")
         return str(where)
     # "" is a real setting for two fields: no completion hook, and no browser

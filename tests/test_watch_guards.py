@@ -110,7 +110,7 @@ def test_the_watcher_keeps_going_after_a_refusal(cfg):
 
 def test_a_caught_youtube_link_honours_the_concurrency_cap(cfg, tmp_path, monkeypatch):
     """Ten copied links used to start ten supervisors at once."""
-    from firelink.tui import ytflow
+    from firelink import ytqueue
 
     seen = {}
 
@@ -118,7 +118,7 @@ def test_a_caught_youtube_link_honours_the_concurrency_cap(cfg, tmp_path, monkey
         seen["cap"] = cap
         return True
 
-    monkeypatch.setattr(ytflow, "spawn", fake_spawn)
+    monkeypatch.setattr(ytqueue, "start", fake_spawn)
     monkeypatch.setattr(ytjob, "ffmpeg_available", lambda: True)
     monkeypatch.setattr(watch.ytdlp, "available", lambda: True)
     monkeypatch.setattr(

@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -9,7 +10,8 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import ytdlp
+from . import routing, ytdlp
+from .config import Config
 from .filelock import held
 from .youtube import Choices, build_args, burns_in
 
@@ -19,8 +21,18 @@ OUTPUT_TEMPLATE = "%(title)s.%(ext)s"
 
 
 def new_job(
-    url: str, directory: Path, choices: Choices, proxy: str = "", cookies_from: str = ""
+    url: str,
+    directory: Path,
+    choices: Choices,
+    proxy: str = "",
+    cookies_from: str = "",
+    headers: list[str] | tuple[str, ...] = (),
 ) -> dict:
+    cleaned_headers = [
+        line.replace("\r", "").replace("\n", "").replace("\x00", "")
+        for line in headers
+    ]
+    cleaned_headers = [line for line in cleaned_headers if line.strip()]
     return {
         "id": f"yt-{secrets.token_hex(6)}",
         "url": url,
@@ -28,6 +40,7 @@ def new_job(
         "choices": asdict(choices),
         "proxy": proxy,
         "cookies_from": cookies_from,
+        "headers": cleaned_headers,
         "outname": "",
         "force": False,
         "status": "queued",
@@ -115,11 +128,60 @@ def result_marker(state: Path, job: dict) -> Path:
     return state / f"{job['id']}.final"
 
 
-def command(job: dict, state: Path) -> list[str]:
+def headers_conf(state: Path, job: dict) -> Path:
+    return state / f"{job['id']}.headers.conf"
+
+
+def write_headers_conf(path: Path, headers: list[str]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = "".join(f"--add-header {shlex.quote(line)}\n" for line in headers if line.strip())
+    fd, staging = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.chmod(staging, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(staging, path)
+    except Exception:
+        Path(staging).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _collect_headers(job: dict, cfg: Config | None) -> list[str]:
+    found: list[str] = []
+    if cfg is not None:
+        found.extend(routing.header_lines(routing.headers_for(job["url"], cfg)))
+    for line in job.get("headers") or ():
+        cleaned = str(line).replace("\r", "").replace("\n", "").replace("\x00", "")
+        if cleaned.strip():
+            found.append(cleaned)
+    return found
+
+
+def command(
+    job: dict, state: Path, cfg: Config | None = None, rate_limit: str = ""
+) -> list[str]:
     """yt-dlp invocation for this job, transfers delegated to aria2c."""
     argv = [ytdlp.binary(), "--newline", "--no-colors", "--ignore-errors"]
-    argv += ["--downloader", "aria2c"]
-    argv += ["--downloader-args", "aria2c:-x16 -s16 -k1M --summary-interval=1"]
+    if cfg is None:
+        argv += ["--downloader", "aria2c"]
+        argv += ["--downloader-args", "aria2c:-x16 -s16 -k1M --summary-interval=1"]
+    else:
+        cap = rate_limit if rate_limit not in ("", "0") else cfg.limits.per_download
+        if shutil.which("aria2c") is not None:
+            aria_args = (
+                f"-x{cfg.limits.connections} -s{cfg.limits.splits} "
+                f"-k{cfg.limits.min_split} --summary-interval=1"
+            )
+            if cap not in ("", "0"):
+                aria_args += f" --max-download-limit={cap}"
+            argv += ["--downloader", "aria2c", "--downloader-args", f"aria2c:{aria_args}"]
+        elif cap not in ("", "0"):
+            argv += ["--limit-rate", cap]
+    headers = _collect_headers(job, cfg)
+    if headers:
+        conf_path = write_headers_conf(headers_conf(state, job), headers)
+        argv += ["--config-locations", str(conf_path)]
     if job.get("proxy"):
         argv += ["--proxy", job["proxy"]]
     if job.get("cookies_from"):
@@ -136,7 +198,9 @@ def command(job: dict, state: Path) -> list[str]:
     return argv
 
 
-def probe_command(job: dict) -> list[str]:
+def probe_command(
+    job: dict, cfg: Config | None = None, headers_file: Path | None = None
+) -> list[str]:
     """Ask yt-dlp what this will be before fetching it.
 
     Without a total there is no percentage and no bar, and the row shows a URL
@@ -147,6 +211,11 @@ def probe_command(job: dict) -> list[str]:
         argv += ["--proxy", job["proxy"]]
     if job.get("cookies_from"):
         argv += ["--cookies-from-browser", job["cookies_from"]]
+    if headers_file is not None:
+        argv += ["--config-locations", str(headers_file)]
+    elif cfg is not None or job.get("headers"):
+        for header in _collect_headers(job, cfg):
+            argv += ["--add-header", header]
     argv += build_args(choices_of(job))
     argv += ["-P", f"home:{job['dir']}", "-o", OUTPUT_TEMPLATE]
     # %(filename)s is yt-dlp's own sanitised path — the only reliable way to
@@ -207,6 +276,41 @@ def bytes_on_disk(directory: Path) -> int:
 def clean_scratch(state: Path, job: dict) -> None:
     shutil.rmtree(scratch_dir(state, job), ignore_errors=True)
     result_marker(state, job).unlink(missing_ok=True)
+    headers_conf(state, job).unlink(missing_ok=True)
+
+
+def valid_id(job_id: str) -> bool:
+    return (
+        bool(job_id)
+        and job_id.startswith("yt-")
+        and "/" not in job_id
+        and "\\" not in job_id
+        and ".." not in job_id
+    )
+
+
+def delete(directory: Path, job_id: str) -> bool:
+    if not valid_id(job_id):
+        return False
+    from . import ytqueue
+
+    job_file = directory / f"{job_id}.json"
+    existed = job_file.exists()
+    job: dict | None = None
+    try:
+        job = read(job_file)
+    except (OSError, json.JSONDecodeError):
+        job = None
+    if job is not None:
+        if running(job.get("pid", 0)):
+            stop(job)
+        clean_scratch(directory, job)
+    else:
+        clean_scratch(directory, {"id": job_id})
+    job_file.unlink(missing_ok=True)
+    job_file.with_suffix(".log").unlink(missing_ok=True)
+    ytqueue.release(directory, job_id)
+    return existed
 
 
 def burn_command(video: Path, subtitles: Path) -> tuple[list[str], Path]:
@@ -283,6 +387,10 @@ def pause(directory: Path, job: dict) -> dict:
     Signalling yt-dlp from here would race the supervisor's poll loop into
     finalize(), which reads a terminated process as a failed download.
     """
+    updated = update(directory, job["id"], {"status": "paused", "speed": 0})
+    if updated is not None:
+        job.update(updated)
+        return job
     job.update(status="paused", speed=0)
     save(directory, job)
     return job

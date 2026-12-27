@@ -36,7 +36,7 @@ def is_collection(url: str) -> bool:
     except ValueError:
         return False
     path = parts.path.rstrip("/")
-    if path.startswith("/watch") or path.startswith("/shorts/"):
+    if path.startswith(("/watch", "/shorts/")):
         return False
     if parts.netloc.endswith("youtu.be"):
         return False

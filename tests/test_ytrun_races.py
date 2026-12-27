@@ -64,6 +64,9 @@ class FakeProc:
         self.terminated = True
         self.returncode = -15
 
+    def wait(self, timeout=None):
+        return self.returncode
+
 
 @pytest.fixture(autouse=True)
 def stopped_groups(monkeypatch):
@@ -92,7 +95,7 @@ def test_deleting_the_record_stops_yt_dlp(yard, job, running, monkeypatch, cfg):
 
     def read_then_delete(path):
         seen["polls"] += 1
-        if seen["polls"] == 1:
+        if seen["polls"] == 4:
             (yard / f"{job['id']}.json").unlink()
         return real_read(path)
 
@@ -109,7 +112,7 @@ def test_deleting_the_record_does_not_bring_it_back(yard, job, running, monkeypa
 
     def read_then_delete(path):
         polls["n"] += 1
-        if polls["n"] == 1:
+        if polls["n"] == 4:
             (yard / f"{job['id']}.json").unlink()
         return real_read(path)
 
@@ -121,9 +124,14 @@ def test_deleting_the_record_does_not_bring_it_back(yard, job, running, monkeypa
 def test_a_corrupt_record_is_treated_as_gone(yard, job, running, monkeypatch, cfg):
     """Corrupted mid-download — half a write, a full disk. Unreadable is as
     good as deleted: there is no instruction left to follow."""
+    real_read = ytjob.read
+    polls = {"n": 0}
 
     def unreadable(path):
-        raise json.JSONDecodeError("bad", "{", 0)
+        polls["n"] += 1
+        if polls["n"] >= 4:
+            raise json.JSONDecodeError("bad", "{", 0)
+        return real_read(path)
 
     monkeypatch.setattr(ytjob, "read", unreadable)
     ytrun._run(yard, dict(job), cfg)
@@ -227,10 +235,28 @@ def test_yt_dlp_gets_its_own_process_group(yard, job, monkeypatch, cfg):
     assert seen.get("start_new_session") is True
 
 
-def test_pausing_stops_the_whole_group(yard, job, running, stopped_groups, cfg):
-    ytjob.save(yard, dict(job, status="paused"))
+def test_pausing_stops_the_whole_group(yard, job, running, stopped_groups, monkeypatch, cfg):
+    paused = {"done": False}
+
+    def pause_in_the_gap(log, tail=4000):
+        if not paused["done"]:
+            paused["done"] = True
+            record = ytjob.read(yard / f"{job['id']}.json")
+            ytjob.save(yard, dict(record, status="paused"))
+        return -1
+
+    monkeypatch.setattr(ytrun, "reported_speed", pause_in_the_gap)
     ytrun._run(yard, dict(job), cfg)
     assert stopped_groups == [running.pid]
+
+
+def test_pausing_before_spawn_never_starts_yt_dlp(yard, job, monkeypatch, cfg):
+    spawned = []
+    monkeypatch.setattr(ytrun.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    monkeypatch.setattr(ytrun, "probe", lambda job, timeout: ("A title", "", 0))
+    ytjob.save(yard, dict(job, status="paused"))
+    assert ytrun._run(yard, dict(job), cfg) == 0
+    assert spawned == []
 
 
 def test_a_pause_written_mid_poll_is_not_overwritten(yard, job, running, monkeypatch, cfg):

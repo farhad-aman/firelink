@@ -91,8 +91,43 @@ def test_a_cover_cut_off_mid_read_is_no_cover_not_a_crash(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             raise http.client.IncompleteRead(b"partial")
 
     monkeypatch.setattr(tagging, "open_url", lambda *a, **k: Cut())
     assert tagging.fetch_cover("https://i.scdn.co/image/x") == b""
+
+
+def test_apply_skips_invalid_cover_bytes_but_writes_text_tags(tmp_path):
+    import shutil
+    from mutagen.mp4 import MP4
+    from firelink.spotify import Track
+
+    target = tmp_path / "song.m4a"
+    shutil.copy(Path(__file__).parent / "fixtures" / "silence.m4a", target)
+    track = Track(title="Song", artists=("Artist",), duration=1, album="Alb", number=1)
+    assert tagging.apply(target, track, cover=b"<html>404</html>") is True
+    tags = MP4(target)
+    assert tags["\xa9nam"] == ["Song"]
+    assert "covr" not in tags
+
+
+def test_fetch_cover_drops_oversized_response(monkeypatch):
+    from firelink import tagging
+
+    seen = {}
+
+    class Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, size=-1):
+            seen["size"] = size
+            return b"x" * size
+
+    monkeypatch.setattr(tagging, "open_url", lambda *a, **k: Huge())
+    assert tagging.fetch_cover("https://i.scdn.co/image/huge") == b""
+    assert seen["size"] == tagging.MAX_COVER_BYTES + 1

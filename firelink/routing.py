@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -6,6 +7,7 @@ from . import torrent
 from .config import Category, Config
 
 OTHER = Category(name="other", dir=Path("."), ext=(), icon="📥", hue="#8a8a8a")
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -18,7 +20,9 @@ def filename_from_url(url: str) -> str:
     path = urlsplit(url).path
     if not path:
         return ""
-    return unquote(path.rsplit("/", 1)[-1])
+    decoded = _CTRL.sub("", unquote(path).replace("\\", "/"))
+    name = decoded.rsplit("/", 1)[-1]
+    return "" if name in ("", ".", "..") else name
 
 
 def _extension(filename: str) -> str:
@@ -86,9 +90,13 @@ def headers_for(url: str, cfg: Config) -> dict[str, str]:
     return merged
 
 
+def _clean_header(text: str) -> str:
+    return text.replace("\r", "").replace("\n", "").replace("\x00", "")
+
+
 def header_lines(headers: dict[str, str]) -> list[str]:
     """aria2 and yt-dlp both want them back as "Key: Value"."""
-    return [f"{key}: {value}" for key, value in headers.items()]
+    return [f"{_clean_header(key)}: {_clean_header(value)}" for key, value in headers.items()]
 
 
 def _by_extension(filename: str, cfg: Config) -> Category | None:

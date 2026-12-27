@@ -1,10 +1,9 @@
 import json
-import os
 import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from .filelock import beside, held
+from .filelock import atomic_write, beside, held
 
 LOG = "started.jsonl"
 LIMIT = 500
@@ -46,7 +45,10 @@ def load(state: Path) -> dict[str, int]:
         gid = entry.get("gid") or ""
         # A repeat line is a retry of the same gid; the first is when it began.
         if gid and gid not in found:
-            found[gid] = int(entry.get("ts", 0) or 0)
+            try:
+                found[gid] = int(entry.get("ts", 0) or 0)
+            except (TypeError, ValueError):
+                continue
     return found
 
 
@@ -70,9 +72,7 @@ def prune(state: Path, live: Iterable[str]) -> None:
     keep = set(live)
     with held(beside(path)):
         kept = {gid: ts for gid, ts in load(state).items() if gid in keep}
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text(
+        atomic_write(
+            path,
             "".join(json.dumps({"gid": gid, "ts": ts}) + "\n" for gid, ts in kept.items()),
-            encoding="utf-8",
         )
-        os.replace(temp, path)

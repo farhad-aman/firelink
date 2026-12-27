@@ -132,3 +132,43 @@ def test_the_report_shows_each_fix_under_its_check():
     lines = doctor.report([doctor.Check("ffmpeg", "warn", "missing", "brew install ffmpeg")], icons=False)
     assert "ffmpeg" in lines[0] and "missing" in lines[0]
     assert "brew install ffmpeg" in lines[1]
+
+
+def test_a_connected_browser_is_named():
+    assert "Brave" in doctor.check_browser(["Brave"]).detail
+
+
+def test_no_browser_connected_is_fine_and_says_how():
+    found = doctor.check_browser([])
+    assert found.level == "ok"
+    assert "firelink browser install" in found.detail
+
+
+def test_browser_check_warns_on_missing_shim_or_stale_extension(tmp_path):
+    import json
+
+    from firelink import browser
+
+    share = tmp_path / "share"
+    share.mkdir()
+    assert doctor.check_browser(["Brave"], share=share).level == "warn"
+
+    binary = tmp_path / "firelink"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    shim = share / "browser-host"
+    shim.write_text(f'#!/bin/sh\nexec "{binary}" browser-host "$@"\n')
+    shim.chmod(0o755)
+    ext = share / "browser-extension"
+    ext.mkdir()
+    (ext / "manifest.json").write_text(json.dumps({"version": "0.1.0"}))
+    stale = doctor.check_browser(["Brave"], share=share)
+    assert stale.level == "warn"
+    assert "0.1.0" in stale.detail
+
+    bundled = json.loads((browser.extension_source() / "manifest.json").read_text())["version"]
+    (ext / "manifest.json").write_text(json.dumps({"version": bundled}))
+    assert doctor.check_browser(["Brave"], share=share).level == "ok"
+
+    (ext / "manifest.json").write_text("{corrupt")
+    assert doctor.check_browser(["Brave"], share=share).level == "warn"

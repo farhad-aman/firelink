@@ -143,3 +143,71 @@ def test_the_keeper_is_started_with_a_new_daemon_only_when_there_is_something_to
     assert started == []
     schedule.start_if_needed(_cfg(NIGHT_AND_DAY), tmp_path, tmp_path / "config.toml")
     assert started == [tmp_path]
+
+
+def test_limit_with_no_daemon_does_not_spawn_keeper(tmp_path):
+    kept = []
+    assert cli.cmd_limit(["1M"], _cfg(NIGHT_AND_DAY), tmp_path, client=None, keep=lambda: kept.append(1)) == 0
+    assert kept == []
+
+
+def test_keep_survives_transient_broken_config(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[schedule]\n"00:00-23:59" = "1M"\n')
+    ticks = {"n": 0}
+    applied = []
+
+    monkeypatch.setattr(schedule, "_hold", lambda state: nullcontext())
+    monkeypatch.setattr(schedule.daemon, "read_port", lambda state: 6810)
+    monkeypatch.setattr(schedule.daemon, "read_secret", lambda state: "s")
+    monkeypatch.setattr(schedule, "apply", lambda client, rate: applied.append(rate))
+
+    def fake_sleep(_seconds):
+        ticks["n"] += 1
+        if ticks["n"] == 1:
+            cfg_file.write_text("[schedule\nbroken")
+        elif ticks["n"] == 2:
+            cfg_file.write_text('[schedule]\n"00:00-23:59" = "2M"\n')
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(schedule.time, "sleep", fake_sleep)
+    with pytest.raises(KeyboardInterrupt):
+        schedule.keep(tmp_path, cfg_file)
+    assert applied == ["1M", "2M"]
+
+
+def test_keep_resets_last_on_daemon_pid_change_and_logs_config_error(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[schedule]\n"00:00-23:59" = "1M"\n')
+    pids = iter([100, 200])
+    applied = []
+    ticks = {"n": 0}
+
+    monkeypatch.setattr(schedule, "_hold", lambda state: nullcontext())
+    monkeypatch.setattr(schedule.daemon, "read_port", lambda state: 6810)
+    monkeypatch.setattr(schedule.daemon, "read_secret", lambda state: "s")
+    monkeypatch.setattr(schedule.daemon, "read_pid", lambda state: next(pids))
+    monkeypatch.setattr(schedule, "apply", lambda client, rate: applied.append(rate))
+
+    def fake_sleep(_seconds):
+        ticks["n"] += 1
+        if ticks["n"] == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(schedule.time, "sleep", fake_sleep)
+    with pytest.raises(KeyboardInterrupt):
+        schedule.keep(tmp_path, cfg_file)
+    assert applied == ["1M", "1M"]
+
+    cfg_file.write_text("[schedule\nbroken")
+    monkeypatch.setattr(schedule.daemon, "read_pid", lambda state: 0)
+    monkeypatch.setattr(schedule.daemon, "alive", lambda pid: False)
+    monkeypatch.setattr(schedule, "GIVE_UP", 0)
+    monkeypatch.setattr(schedule.time, "sleep", lambda _s: None)
+    assert schedule.keep(tmp_path, cfg_file) == 0
+    assert "config error" in (tmp_path / "schedule.log").read_text()

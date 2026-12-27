@@ -31,7 +31,7 @@ _RUNS = re.compile(r"\s+")
 _URI = re.compile(r"^spotify:(track|album|playlist):([A-Za-z0-9]+)$")
 _PATH = re.compile(r"^/(?:intl-[a-z-]+/)?(track|album|playlist)/([A-Za-z0-9]+)")
 _BLOCK = re.compile(
-    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
+    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.DOTALL
 )
 
 
@@ -146,8 +146,10 @@ def listing_notes(listing: Listing) -> list[str]:
     """What the user should know about how this listing was read."""
     if listing.api_error:
         return [
-            f"Spotify's API refused the [spotify] credentials ({listing.api_error}); "
-            f"read the public page instead, which gives at most {EMBED_LIMIT} tracks."
+            (
+                f"Spotify's API refused the [spotify] credentials ({listing.api_error}); "
+                f"read the public page instead, which gives at most {EMBED_LIMIT} tracks."
+            )
         ]
     return [TRUNCATION_ADVICE] if listing.truncated else []
 
@@ -211,8 +213,23 @@ def api_tracks(kind: str, spotify_id: str, cfg, timeout: float = 25) -> list[Tra
     proxy = _proxy(API, cfg)
     if kind == "track":
         return [track_from_api(_get(f"{API}/tracks/{spotify_id}", token, timeout, proxy))]
-    where = "playlists" if kind == "playlist" else "albums"
-    url = f"{API}/{where}/{spotify_id}/tracks?{urlencode({'limit': PAGE})}"
+    if kind == "album":
+        album_obj = _get(f"{API}/albums/{spotify_id}", token, timeout, proxy)
+        album_meta = {"name": album_obj.get("name") or "", "images": album_obj.get("images") or []}
+        tracks_page = album_obj.get("tracks") or {}
+        items = list(tracks_page.get("items") or [])
+        url = tracks_page.get("next")
+        while url:
+            page = _get(url, token, timeout, proxy)
+            items.extend(page.get("items") or [])
+            url = page.get("next")
+        enriched = [
+            item if item.get("album") else {**item, "album": album_meta}
+            for item in items
+            if isinstance(item, dict)
+        ]
+        return tracks_from_items(enriched)
+    url = f"{API}/playlists/{spotify_id}/tracks?{urlencode({'limit': PAGE})}"
     items = []
     while url:
         page = _get(url, token, timeout, proxy)
