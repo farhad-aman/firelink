@@ -44,10 +44,15 @@ def isolate_state(tmp_path, monkeypatch):
     The dashboard reads yt-dlp job files straight off disk, so without this a
     test run sees the real ~/.local/state/firelink and whatever is queued there.
     """
-    from firelink import config as config_module
+    from firelink import browser, config as config_module
     from firelink import daemon, hook, watch
     from firelink.tui import app as app_module
     from firelink.tui import modals, preview, spotadd, spotapp, ytadd, ytflow
+
+    monkeypatch.setattr(browser, "SUPPORT", tmp_path / "browser-support")
+    monkeypatch.setattr(browser, "LINUX_CONFIG", tmp_path / "browser-linux-config")
+    monkeypatch.setattr(browser, "MOZILLA_HOME", tmp_path / "browser-mozilla")
+    monkeypatch.setattr(browser, "SHARE", tmp_path / "browser-share")
 
     # Every module that binds the name, not just one: `from .config import
     # STATE_DIR` takes a copy, so patching the source leaves the copies pointing

@@ -24,4 +24,6 @@ test: $(PY)
 	$(PY) -m pytest
 
 uninstall:
+	-[ -x "$(PY)" ] && $(PY) -m firelink browser uninstall >/dev/null 2>&1 || true
+	rm -rf $(HOME)/.local/share/firelink/browser-host $(HOME)/.local/share/firelink/browser-extension
 	rm -rf $(VENV) $(SHIM)

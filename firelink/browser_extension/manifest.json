@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "firelink",
+  "version": "0.7.0",
+  "description": "Send links to firelink, the terminal download manager.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzi9PnMKOyyPHLSp6ySJTJvhkIuwePhv5LG1QWpgyKgUiTPwzzNgNsYXnM3FG5OxJY1Gh+y2Ge8KWR/v3OF5uTOMrhT4OSPuFtKSBZ7IjcFnH1Kd0jaI3mTXWkICNuEMR2R/v/6tOWZcSHjxI5mNrpGs7/8yNfEfv7Xm7hB0CjMQNB20ehGN5Z0k2mLKgbb4gqbpNfTqJ5YjdTYoC2LyRNNwM/In4oWldGxaA5qT0BjlGvkOzo7xpkiAzytX6AJ9flxhl4i3nxB8q9a0qGg2WfwaDYnMo9NGIqL8rPXlLnYfwfajOMbhTNlfuUR1rOOWY14kBqe8MtZzcyblTgTGURQIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "firelink@firelink.io",
+      "strict_min_version": "121.0"
+    }
+  },
+  "permissions": [
+    "contextMenus",
+    "nativeMessaging",
+    "cookies",
+    "downloads",
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_title": "firelink",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
