@@ -1,3 +1,4 @@
+import json
 import pathlib
 import tomllib
 
@@ -18,3 +19,16 @@ def test_the_licence_is_declared():
 def test_setuptools_is_new_enough_for_pep_639():
     """license-files in [project] is PEP 639, understood from setuptools 77."""
     assert PYPROJECT["build-system"]["requires"] == ["setuptools>=77"]
+
+
+def test_browser_extension_assets_are_packaged_and_version_matches():
+    package_data = PYPROJECT["tool"]["setuptools"]["package-data"]["firelink"]
+    assert "browser_extension/*" in package_data
+    ext_dir = pathlib.Path("firelink/browser_extension")
+    manifest_path = ext_dir / "manifest.json"
+    assert manifest_path.is_file()
+    assert (ext_dir / "background.js").is_file()
+    assert (ext_dir / "popup.html").is_file()
+    assert (ext_dir / "popup.js").is_file()
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["version"] == PYPROJECT["project"]["version"]

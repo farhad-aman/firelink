@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "firelink"
-version = "0.6.0"
+version = "0.7.0"
 description = "Terminal download manager over aria2c"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -20,7 +20,14 @@ firelink = "firelink.__main__:main"
 [tool.setuptools.packages.find]
 include = ["firelink*"]
 
+[tool.setuptools.package-data]
+firelink = ["browser_extension/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q -m 'not live'"
 markers = ["live: reaches the real Spotify and YouTube; run on demand"]
+
+[tool.ruff.lint]
+ignore = ["RUF012"]

@@ -72,6 +72,7 @@ firelink pause <gid|all>       firelink resume <gid|all>   firelink rm <gid>
 firelink watch                 queue URLs as you copy them
 firelink kill                  stop the daemon
 firelink limit [2M|off|auto]   show or set the global speed limit
+firelink browser install       connect Brave, Chrome and other Chromium browsers
 firelink doctor                check the tools, config, proxy and daemon
 firelink completion <shell>    print a zsh, bash or fish completion script
 ```
@@ -178,6 +179,31 @@ best quality — run `firelink <url>` when you want the choice.
 
 Magnet links and `.torrent` URLs work anywhere a URL does.
 
+## Browser
+
+Right-click any link, video or image in Brave, Chrome, Edge, Vivaldi, Arc,
+Chromium or Firefox and choose **Download with firelink**; on a media page,
+**Download this page with firelink**. The link goes through the same routing,
+proxy rules and duplicate checks as the command line, with the site's cookies
+and Referer, so downloads behind a login work.
+
+```bash
+firelink browser install     # connects every installed Chromium or Firefox browser
+```
+
+Then load the extension once: in Chromium open `brave://extensions` (or
+`chrome://extensions`), turn on Developer mode, choose **Load unpacked** and
+pick `~/.local/share/firelink/browser-extension`. In Firefox open
+`about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and
+pick `~/.local/share/firelink/browser-extension/manifest.json`. Run the install
+again after an upgrade to refresh that folder.
+
+The extension's button has one switch: send every browser download to
+firelink. If firelink cannot take one, the browser downloads it itself.
+Spotify links still need the terminal, where a match is confirmed.
+`firelink browser status` lists the connected browsers;
+`firelink browser uninstall` disconnects them.
+
 ## Speed limit and schedule
 
 `firelink limit 2M` caps every download together at 2 MB/s, at once.
@@ -274,8 +300,9 @@ downloads queued later from anywhere. `-p` is the only thing that decides.
 | `y` | copy source URL | | `Y` | copy file path |
 | `↑` / `↓` | move cursor | | `q` | quit — downloads keep running |
 
-Speed limits apply to one download at a time — there is no global throttle, and
-they reach aria2 downloads only.
+The `l` key changes the live per-download cap on an aria2 row only. Global
+limits via `firelink limit`, `[schedule]`, and `limits.per_download` are also
+applied to `yt-dlp` jobs when they start.
 
 YouTube downloads share the table but not aria2's queue: `space` pauses and
 resumes them by stopping yt-dlp and picking the fragments back up, and `J`/`K`

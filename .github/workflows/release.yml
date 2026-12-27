@@ -10,14 +10,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Refuse a tag that disagrees with pyproject
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Refuse a tag that disagrees with pyproject or extension manifest
         run: |
           tag="${GITHUB_REF_NAME#v}"
           declared=$(python3 -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")
+          ext_ver=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('firelink/browser_extension/manifest.json').read_text())['version'])")
           if [ "$tag" != "$declared" ]; then
             echo "tag $tag does not match pyproject version $declared" >&2
             exit 1
           fi
+          if [ "$tag" != "$ext_ver" ]; then
+            echo "tag $tag does not match browser extension version $ext_ver" >&2
+            exit 1
+          fi
+
+      - name: Run test suite
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -e ".[dev]"
+          .venv/bin/pytest -q -k "not test_integration"
 
       - name: Checksum the release tarball
         id: tarball
