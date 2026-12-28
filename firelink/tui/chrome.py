@@ -64,11 +64,11 @@ def css_variables(chosen) -> dict[str, str]:
 CSS = """
 Screen { layout: vertical; }
 StatusBar {
-    height: 2;
+    height: 3;
     dock: top;
-    padding: 0 2;
+    padding: 1 2 0 2;
     background: $firelink-surface;
-    border-bottom: solid $firelink-quiet;
+    border-bottom: hkey $firelink-quiet;
     color: $firelink-text;
 }
 #body { height: 1fr; padding: 1 2 0 2; }

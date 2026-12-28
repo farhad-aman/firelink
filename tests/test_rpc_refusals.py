@@ -183,3 +183,56 @@ async def test_adding_a_url_survives_a_refused_add(cfg, tmp_path, monkeypatch):
         await pilot.pause()
         await pilot.pause()
         assert app.is_running
+
+
+async def test_double_tapping_space_flips_optimistically(cfg, tmp_path, monkeypatch):
+    from firelink.tui import app as app_module
+
+    monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
+    client = FakeClient()
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "refresh_data", lambda: _noop())
+        await pilot.press("space")
+        await pilot.press("space")
+        await pilot.pause()
+    assert client.paused == ["g1"]
+    assert client.unpaused == ["g1"]
+
+
+async def _noop():
+    return None
+
+
+async def test_benign_cannot_be_paused_error_stays_quiet(cfg, tmp_path, monkeypatch):
+    from firelink.tui import app as app_module
+
+    monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
+    client = refusing(Aria2Error(1, "GID#g1 cannot be paused now"), "pause")
+    notes = []
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append(msg))
+        await pilot.press("space")
+        await pilot.pause()
+        assert app.is_running
+    assert notes == []
+
+
+async def test_space_on_error_row_hints_retry_without_pausing(cfg, tmp_path, monkeypatch):
+    from firelink.tui import app as app_module
+
+    monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
+    client = FakeClient()
+    client.active[0]["status"] = "error"
+    notes = []
+    app = FirelinkApp(cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append(msg))
+        await pilot.press("space")
+        await pilot.pause()
+    assert client.paused == []
+    assert any("press r to retry" in msg for msg in notes)

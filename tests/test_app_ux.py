@@ -246,8 +246,23 @@ def test_responsive_widths_for_active_and_completed_rows(sandbox_cfg):
     }
     narrow = render_entry(rec, th, False, int(time.time()), exists=True, width=60)
     wide = render_entry(rec, th, False, int(time.time()), exists=True, width=100)
-    assert _plain_cells(narrow) <= 60
-    assert _plain_cells(narrow) < _plain_cells(wide)
+    assert max(_plain_cells(line) for line in narrow.splitlines()) <= 60
+    assert _plain_cells(narrow.splitlines()[0]) < _plain_cells(wide.splitlines()[0])
+
+
+async def test_hidden_tables_use_live_parent_width_on_tab_switch(sandbox_cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
+    app = FirelinkApp(sandbox_cfg, FakeClient())
+    async with app.run_test(size=(130, 30)) as pilot:
+        await pilot.pause()
+        await app.refresh_data()
+        assert app.completed.display is False
+        assert app.completed._render_width() >= 120
+        await pilot.press("tab")
+        assert app.table.display is False
+        assert app.table._render_width() >= 120
+        await pilot.press("tab")
+        assert app.table._render_width() >= 120
 
 
 def test_marked_row_renders_mark_indicator(sandbox_cfg):

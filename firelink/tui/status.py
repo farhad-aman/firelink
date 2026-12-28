@@ -28,9 +28,11 @@ def stats_from(
     yt_speed = sum(int(j.get("speed", 0) or 0) for j in yt_active)
     paused_aria2 = sum(1 for item in items if item.get("status") == "paused")
     waiting_aria2 = max(0, int(global_stat.get("numWaiting", 0) or 0) - paused_aria2)
+    active = int(global_stat.get("numActive", 0) or 0) + len(yt_active)
+    speed = 0 if active == 0 else (int(global_stat.get("downloadSpeed", 0) or 0) + yt_speed)
     return Stats(
-        speed=int(global_stat.get("downloadSpeed", 0) or 0) + yt_speed,
-        active=int(global_stat.get("numActive", 0) or 0) + len(yt_active),
+        speed=speed,
+        active=active,
         waiting=waiting_aria2 + yt_waiting,
         done=int(global_stat.get("numStopped", 0) or 0),
         elapsed=elapsed,
@@ -51,27 +53,47 @@ def _graph(history: list[int], theme: Theme, width: int) -> str:
 
 
 def _marks(stats: Stats, theme: Theme):
+    queued_glyph = "◷" if theme.icons else "[..]"
     done_glyph = "✓" if theme.icons else "[ok]"
-    entries = [
-        (glyph("⬇", theme.icons), stats.active, "active", theme.accent if stats.active else theme.dim),
-        (glyph("⏳", theme.icons), stats.waiting, "queued", theme.dim),
-    ]
-    if stats.paused > 0:
-        entries.append((glyph("⏸", theme.icons), stats.paused, "paused", theme.warn))
-    entries.append((done_glyph, stats.done, "done", theme.ok if stats.done else theme.dim))
-    return entries
+    queued_color = "#d7dae0" if stats.waiting else theme.dim
+    return (
+        (
+            f"{glyph('⬇', theme.icons)} {stats.active} active",
+            f"{glyph('⬇', theme.icons)} {stats.active}",
+            theme.accent if stats.active else theme.dim,
+            10,
+        ),
+        (
+            f"{queued_glyph} {stats.waiting} queued",
+            f"{queued_glyph} {stats.waiting}",
+            queued_color,
+            10,
+        ),
+        (
+            f"{glyph('⏸', theme.icons)} {stats.paused} paused",
+            f"{glyph('⏸', theme.icons)} {stats.paused}",
+            theme.warn if stats.paused else theme.dim,
+            10,
+        ),
+        (
+            f"{done_glyph} {stats.done} done",
+            f"{done_glyph} {stats.done}",
+            theme.ok if stats.done else theme.dim,
+            8,
+        ),
+    )
 
 
 def _counters(stats: Stats, theme: Theme) -> tuple[str, int]:
-    """Each counter keeps a fixed cell so a number ticking over does not shove
-    everything beside it sideways."""
+    """Each counter keeps its own fixed cell so pausing, resuming, or a number
+    ticking over never shifts anything beside it."""
     parts = []
     width = 0
     entries = _marks(stats, theme)
-    for index, (mark, count, label, color) in enumerate(entries):
+    for index, (full_text, _short_text, color, cell_w) in enumerate(entries):
         if index:
             width += 2
-        text = pad(f"{mark} {count} {label}", COUNTER_CELL)
+        text = pad(full_text, max(cell_w, cells(full_text)))
         width += cells(text)
         parts.append(text if theme.mono else f"[{color}]{text}[/]")
     return "  ".join(parts), width
@@ -82,33 +104,37 @@ def _short_counters(stats: Stats, theme: Theme) -> tuple[str, int]:
     parts = []
     width = 0
     entries = _marks(stats, theme)
-    for index, (mark, count, _label, color) in enumerate(entries):
+    for index, (_full_text, short_text, color, _cell_w) in enumerate(entries):
         if index:
             width += 2
-        text = f"{mark} {count}"
-        width += cells(text)
-        parts.append(text if theme.mono else f"[{color}]{text}[/]")
+        width += cells(short_text)
+        parts.append(short_text if theme.mono else f"[{color}]{short_text}[/]")
     return "  ".join(parts), width
+
+
+def _sep(theme: Theme) -> str:
+    return " | " if theme.mono else f" [{theme.dim}]│[/] "
 
 
 def _tab_strip(tab: str, theme: Theme) -> tuple[str, int]:
     if tab not in ("active", "completed"):
         return "", 0
+    sep = _sep(theme)
     if theme.mono:
-        plain = "* Active  Completed" if tab == "active" else "Active  * Completed"
-        return f"{plain}   ", cells(plain) + 3
+        plain = "* Active  · Completed" if tab == "active" else "· Active  * Completed"
+        return f"{plain}{sep}", cells(plain) + 3
     if tab == "active":
-        plain = "● Active  Completed"
-        rendered = f"[bold {theme.accent}]● Active[/]  [{theme.dim}]Completed[/]"
+        plain = "● Active  ○ Completed"
+        rendered = f"[bold {theme.accent}]● Active[/]  [{theme.dim}]○ Completed[/]"
     else:
-        plain = "Active  ● Completed"
-        rendered = f"[{theme.dim}]Active[/]  [bold {theme.accent}]● Completed[/]"
-    return f"{rendered}   ", cells(plain) + 3
+        plain = "○ Active  ● Completed"
+        rendered = f"[{theme.dim}]○ Active[/]  [bold {theme.accent}]● Completed[/]"
+    return f"{rendered}{sep}", cells(plain) + 3
 
 
-SPEED_CELL = 16
-COUNTER_CELL = 12
-TAIL_CELL = 10
+SPEED_CELL = 14
+BADGE_MIN_CELL = 9
+TAIL_CELL = 9
 
 
 def render_status(
@@ -120,17 +146,17 @@ def render_status(
     limit_label: str = "",
     tab: str = "",
 ) -> str:
-    """Lay the bar out to a budget: the graph gives up its width first, since
-    the numbers beside it are the part worth reading.
-
-    The sort badge lives here rather than under the list so that changing the
-    order never displaces the key legend.
-    """
+    """Lay the bar out to a fixed budget so pausing, resuming, or switching
+    tabs never shifts columns horizontally."""
     speed_icon = glyph("🚀", theme.icons) if stats.speed > 0 else glyph("⬇", theme.icons)
-    speed_plain = f"{speed_icon} {human_speed(stats.speed)}"
+    speed_plain = f"{pad(speed_icon, 2)} {human_speed(stats.speed)}"
     tail_plain = f"{glyph('⏱', theme.icons)} {human_duration(stats.elapsed)}"
-    badge_plain = f"{glyph('⇅', theme.icons)} {sort_label}   " if sort_label else ""
-    cap_plain = f"{limit_label}   " if limit_label else ""
+    if sort_label:
+        raw_badge = f"{glyph('⇅', theme.icons)} {sort_label}"
+        badge_plain = pad(raw_badge, max(BADGE_MIN_CELL, cells(raw_badge))) + "  "
+    else:
+        badge_plain = ""
+    cap_plain = f"{limit_label}  " if limit_label else ""
 
     tab_seg, tab_w, counts, counts_w, mark_plain, cap_mark, end_plain, roomy = _fit(
         stats, theme, width, badge_plain, cap_plain, tail_plain, speed_plain, tab
@@ -138,39 +164,53 @@ def render_status(
 
     speed_cell = min(SPEED_CELL, max(cells(speed_plain), width))
     tail_cell = TAIL_CELL if end_plain else 0
-    between_w = 3 if counts_w else 0
+    sep_after_speed_w = 3 if counts_w else 0
+    sep_after_counts_w = 3 if (counts_w and (mark_plain or cap_mark)) else 0
     fixed = (
         tab_w
         + speed_cell
+        + sep_after_speed_w
         + counts_w
-        + cells(mark_plain)
+        + sep_after_counts_w
         + cells(cap_mark)
+        + cells(mark_plain)
         + tail_cell
-        + between_w
     )
-    show_graph = roomy and stats.speed > 0 and any(history)
-    graph_width = max(0, min(40, width - fixed - 3)) if show_graph else 0
+    graph_width = max(0, min(40, width - fixed - 2)) if roomy else 0
     if graph_width < 8:
         graph_width = 0
 
-    gap = " " * (3 if graph_width else 0)
-    graph = _graph(history, theme, graph_width) if graph_width else ""
-    between = "   " if counts_w else ""
-    used = fixed + graph_width + cells(gap)
+    pre_graph = "  " if graph_width else ""
+    show_bars = graph_width > 0 and stats.speed > 0 and any(history)
+    graph = (
+        (_graph(history, theme, graph_width) if show_bars else " " * graph_width)
+        if graph_width
+        else ""
+    )
+    sep_speed = _sep(theme) if counts_w else ""
+    sep_counts = _sep(theme) if (counts_w and (mark_plain or cap_mark)) else ""
+    used = fixed + graph_width + cells(pre_graph)
     flex = " " * max(0, width - used)
 
     speed_padded = pad(speed_plain, speed_cell)
     if theme.mono:
-        plain_graph = sparkline(history, graph_width) if graph_width else ""
-        return f"{tab_seg}{speed_padded}{plain_graph}{gap}{counts}{between}{cap_mark}{mark_plain}{flex}{rpad(end_plain, tail_cell)}"
+        plain_graph = (
+            (sparkline(history, graph_width) if show_bars else " " * graph_width)
+            if graph_width
+            else ""
+        )
+        return (
+            f"{tab_seg}{speed_padded}{pre_graph}{plain_graph}{sep_speed}"
+            f"{counts}{sep_counts}{cap_mark}{mark_plain}{flex}{rpad(end_plain, tail_cell)}"
+        )
 
     speed_style = f"bold {theme.accent}" if stats.speed > 0 else theme.dim
     cap_seg = f"[{theme.warn}]{cap_mark}[/]" if cap_mark else ""
     mark_seg = f"[{theme.accent}]{mark_plain}[/]" if mark_plain else ""
     tail_seg = f"[{theme.dim}]{rpad(end_plain, tail_cell)}[/]" if tail_cell else ""
     return (
-        f"{tab_seg}[{speed_style}]{speed_padded}[/]{graph}{gap}"
-        f"{counts}{between}{cap_seg}{mark_seg}{flex}{tail_seg}"
+        f"{tab_seg}[{speed_style}]{speed_padded}[/]{pre_graph}{graph}{sep_speed}"
+        f"{counts}{sep_counts}{cap_seg}{mark_seg}{flex}{tail_seg}"
     )
 
 
@@ -184,34 +224,52 @@ def _fit(
     speed: str,
     tab: str,
 ):
-    """What still fits, given up in order of what can be spared."""
+    """Keep the tab strip visible before dropping optional badges or counter words."""
     full, full_w = _counters(stats, theme)
     short, short_w = _short_counters(stats, theme)
     tab_full, tab_full_w = _tab_strip(tab, theme)
     room = width - min(SPEED_CELL, max(cells(speed), width))
-    for keep_tab, counts, counts_w, keep_cap, keep_badge, keep_tail in (
-        (True, full, full_w, True, True, True),
-        (False, full, full_w, True, True, True),
-        (False, full, full_w, True, False, True),
-        (False, full, full_w, False, True, True),
-        (False, full, full_w, False, False, True),
-        (False, short, short_w, True, False, True),
-        (False, short, short_w, False, False, True),
-        (False, short, short_w, False, False, False),
-        (False, "", 0, False, False, False),
-    ):
+    tiers = []
+    if tab_full_w > 0:
+        tiers.extend(
+            (
+                (True, full, full_w, True, True, True),
+                (True, full, full_w, True, False, True),
+                (True, full, full_w, False, True, True),
+                (True, full, full_w, False, False, True),
+                (True, short, short_w, True, True, True),
+                (True, short, short_w, True, False, True),
+                (True, short, short_w, False, False, True),
+            )
+        )
+    tiers.extend(
+        (
+            (False, full, full_w, True, True, True),
+            (False, full, full_w, True, False, True),
+            (False, full, full_w, False, True, True),
+            (False, full, full_w, False, False, True),
+            (False, short, short_w, True, False, True),
+            (False, short, short_w, False, False, True),
+            (False, short, short_w, False, False, False),
+            (False, "", 0, False, False, False),
+        )
+    )
+    for keep_tab, counts, counts_w, keep_cap, keep_badge, keep_tail in tiers:
         tab_seg = tab_full if keep_tab else ""
         tab_w = tab_full_w if keep_tab else 0
         cap_mark = cap if keep_cap else ""
         mark = badge if keep_badge else ""
         end = tail if keep_tail else ""
+        sep_speed_w = 3 if counts_w else 0
+        sep_counts_w = 3 if (counts_w and (mark or cap_mark)) else 0
         cost = (
             tab_w
+            + sep_speed_w
             + counts_w
+            + sep_counts_w
             + cells(cap_mark)
             + cells(mark)
             + (TAIL_CELL if end else 0)
-            + (3 if counts_w else 0)
         )
         if cost <= room:
             return tab_seg, tab_w, counts, counts_w, mark, cap_mark, end, bool(counts_w)

@@ -204,3 +204,74 @@ def test_render_status_with_tab_never_overflows(th, width):
     assert plain(out) <= width
     mono = render_status(st, [1, 2, 3], theme.THEMES["mono"], width, "queue", "cap 2M", tab="completed")
     assert plain(mono) <= width
+
+
+@pytest.mark.parametrize("width", [115, 120])
+def test_status_columns_never_shift_across_pause_resume_and_tab_switch(th, width):
+    def col(rendered: str, needle: str) -> int:
+        stripped = _MARKUP.sub("", rendered)
+        return cells(stripped[: stripped.index(needle)])
+
+    active_st = stats_from({"downloadSpeed": "1048576", "numActive": "1", "numWaiting": "0", "numStopped": "1"}, 13)
+    paused_st = stats_from({"downloadSpeed": "0", "numActive": "0", "numWaiting": "1", "numStopped": "1"}, 13, (), [{"status": "paused"}])
+
+    active_line = render_status(active_st, [100, 200, 300], th, width, "queue", tab="active")
+    paused_line = render_status(paused_st, [100, 200, 300], th, width, "queue", tab="active")
+    done_line = render_status(paused_st, [100, 200, 300], th, width, "newest", tab="completed")
+
+    for line in (active_line, paused_line, done_line):
+        assert "Active" in line and "Completed" in line
+        assert plain(line) <= width
+
+    assert "● Active" in active_line and "○ Completed" in active_line
+    assert "● Active" in paused_line and "○ Completed" in paused_line
+    assert "○ Active" in done_line and "● Completed" in done_line
+
+    assert col(active_line, "Active") == col(paused_line, "Active") == col(done_line, "Active")
+    assert col(active_line, "Completed") == col(paused_line, "Completed") == col(done_line, "Completed")
+    assert col(active_line, "1.0 MB/s") == col(paused_line, "0 B/s") == col(done_line, "0 B/s")
+    for token in ("active", "queued", "paused", "done", "⇅", "⏱"):
+        assert col(active_line, token) == col(paused_line, token) == col(done_line, token), token
+
+
+def test_tab_strip_stays_visible_at_80_cols_when_paused(th):
+    paused_st = stats_from({"downloadSpeed": "0", "numActive": "0", "numWaiting": "1", "numStopped": "1"}, 13, (), [{"status": "paused"}])
+    out = render_status(paused_st, [100, 200], th, 80, "queue", tab="active")
+    assert "● Active" in out
+    assert "Completed" in out
+    assert plain(out) <= 80
+
+
+def test_stats_from_zeroes_residual_speed_when_nothing_is_active():
+    st = stats_from(
+        {"downloadSpeed": "288972", "numActive": "0", "numWaiting": "3", "numStopped": "1"},
+        60,
+        (),
+        [{"status": "paused"}, {"status": "paused"}, {"status": "paused"}],
+    )
+    assert st.active == 0
+    assert st.speed == 0
+
+
+def test_queued_uses_distinct_color_from_active(th):
+    st = stats_from({"downloadSpeed": "1048576", "numActive": "1", "numWaiting": "2", "numStopped": "0"}, 10)
+    out = render_status(st, [100, 200], th, 120, "queue", tab="active")
+    assert f"[{th.accent}]⬇ 1 active" in out
+    assert f"[{th.accent}]◷ 2 queued" not in out
+    assert "◷ 2 queued" in out
+
+
+def test_four_digit_kb_speed_does_not_shift_status_columns(th):
+    def col(rendered: str, needle: str) -> int:
+        stripped = _MARKUP.sub("", rendered)
+        return cells(stripped[: stripped.index(needle)])
+
+    zero = render_status(stats_from({"downloadSpeed": "0", "numActive": "0", "numWaiting": "0", "numStopped": "1"}, 10), [], th, 120, "queue", tab="active")
+    four_digit = render_status(stats_from({"downloadSpeed": str(1012 * 1024 + 400), "numActive": "1", "numWaiting": "0", "numStopped": "1"}, 10), [100, 200], th, 120, "queue", tab="active")
+    mb = render_status(stats_from({"downloadSpeed": "13002342", "numActive": "1", "numWaiting": "0", "numStopped": "1"}, 10), [100, 200], th, 120, "queue", tab="active")
+
+    for line in (zero, four_digit, mb):
+        assert plain(line) <= 120
+    assert "1012.4 KB/s" in four_digit
+    for token in ("active", "queued", "paused", "done", "⇅", "⏱"):
+        assert col(zero, token) == col(four_digit, token) == col(mb, token), token

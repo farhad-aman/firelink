@@ -80,6 +80,11 @@ class InitialAdd:
     digest: str = ""
 
 
+def _benign_toggle_error(exc: Aria2Error) -> bool:
+    low = (exc.message or "").lower()
+    return "cannot be paused" in low or "cannot be unpaused" in low
+
+
 def _friendly_rpc_error(exc: Exception) -> str:
     if isinstance(exc, Aria2Unreachable):
         return "daemon is not reachable"
@@ -156,7 +161,7 @@ class FirelinkApp(App):
         self.proxied: dict[str, bool] = {}
         self.status = StatusBar(self.theme_data)
         self.table = DownloadTable(self.theme_data, id="table")
-        self.completed = CompletedTable(self.theme_data, id="completed")
+        self.completed = CompletedTable(self.theme_data, self.cfg, id="completed")
         self.hint_text = HINT
         self.hint = Static(render_hint(HINT_KEYS, self.theme_data), id="hint", markup=True)
         self.search_query = ""
@@ -291,6 +296,7 @@ class FirelinkApp(App):
         was = self.cfg
         self.cfg = cfg
         self.queueing.cfg = cfg
+        self.completed.cfg = cfg
         self.theme_data = theme.select(cfg)
         for widget in (self.status, self.table, self.completed, self.search_note):
             widget.theme_data = self.theme_data
@@ -766,13 +772,37 @@ class FirelinkApp(App):
             return
         if len(targets) == 1:
             row = targets[0]
+            if row.status == "error":
+                self.notify("failed download — press r to retry")
+                self.table.clear_marks()
+                return
             if is_youtube_row(row):
                 self._toggle_youtube(row)
             elif row.status == "paused":
-                self.rpc(f"could not resume {row.name}", lambda: self.client.unpause(row.gid))
+                try:
+                    self.client.unpause(row.gid)
+                except Aria2Error as exc:
+                    if not _benign_toggle_error(exc):
+                        self.notify(f"could not resume: {_friendly_rpc_error(exc)}", severity="warning")
+                except Aria2Unreachable:
+                    self.notify("could not resume: daemon is not reachable", severity="warning")
+                else:
+                    row.status = "waiting"
+                    self.table.refresh_view()
             else:
-                self.rpc(f"could not pause {row.name}", lambda: self.client.pause(row.gid))
+                try:
+                    self.client.pause(row.gid)
+                except Aria2Error as exc:
+                    if not _benign_toggle_error(exc):
+                        self.notify(f"could not pause: {_friendly_rpc_error(exc)}", severity="warning")
+                except Aria2Unreachable:
+                    self.notify("could not pause: daemon is not reachable", severity="warning")
+                else:
+                    row.status = "paused"
+                    row.speed = 0
+                    self.table.refresh_view()
             self.table.clear_marks()
+            self.call_after_refresh(self._tick_refresh)
             return
         resume = any(row.status == "paused" for row in targets)
         refused = 0
@@ -792,39 +822,55 @@ class FirelinkApp(App):
                     self.client.unpause(row.gid)
                 else:
                     self.client.pause(row.gid)
-            except (Aria2Error, Aria2Unreachable):
+            except Aria2Error as exc:
+                if not _benign_toggle_error(exc):
+                    refused += 1
+            except Aria2Unreachable:
                 refused += 1
         self.table.clear_marks()
         self._note_refusals(refused, "resume" if resume else "pause")
+        self.call_after_refresh(self._tick_refresh)
 
     def action_pause_all(self) -> None:
         if self.showing_completed:
             return
         refused = 0
         for row in self.table.rows:
+            if row.status == "error":
+                continue
             if is_youtube_row(row):
                 self._pause_youtube(row)
                 continue
             try:
                 self.client.pause(row.gid)
-            except (Aria2Error, Aria2Unreachable):
+            except Aria2Error as exc:
+                if not _benign_toggle_error(exc):
+                    refused += 1
+            except Aria2Unreachable:
                 refused += 1
         self._note_refusals(refused, "pause")
+        self.call_after_refresh(self._tick_refresh)
 
     def action_resume_all(self) -> None:
         if self.showing_completed:
             return
         refused = 0
         for row in self.table.rows:
+            if row.status == "error":
+                continue
             if is_youtube_row(row):
                 if row.status == "paused":
                     self._resume_youtube(row)
                 continue
             try:
                 self.client.unpause(row.gid)
-            except (Aria2Error, Aria2Unreachable):
+            except Aria2Error as exc:
+                if not _benign_toggle_error(exc):
+                    refused += 1
+            except Aria2Unreachable:
                 refused += 1
         self._note_refusals(refused, "resume")
+        self.call_after_refresh(self._tick_refresh)
 
     def _note_refusals(self, count: int, verb: str) -> None:
         """One message however many rows refused — a queue that lost its daemon
@@ -1088,6 +1134,8 @@ class FirelinkApp(App):
         self._repaint_hint()
         if self.showing_completed:
             self.completed.load(self.history_log, self.search_query, self.done_order)
+        else:
+            self.table.refresh_view()
         self.status.set_sort(self.sort_badge())
         self.status.set_tab("completed" if self.showing_completed else "active")
         self._repaint_search()

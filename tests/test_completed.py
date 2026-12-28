@@ -35,8 +35,31 @@ def test_render_entry_shows_name_size_category_and_time(th):
     line = render_entry(record(), th, selected=False, now=now)
     assert "movie.mkv" in line
     assert "435 MB" in line
-    assert "video" in line
+    assert "VIDEO" in line
+    assert "🎬" in line
     assert time.strftime("%H:%M", time.localtime(now - 120)) in line
+
+
+def test_render_entry_shows_duration_avg_speed_and_aligns_line_two(th):
+    import re
+    from firelink.format import cells
+
+    markup = re.compile(r"\[[^]]*\]")
+    now = int(time.time())
+    rec = record(seconds=214, avg_bps=2 * 1024 * 1024)
+    entry = render_entry(rec, th, selected=True, now=now, exists=True, width=110)
+    head, body = entry.splitlines()
+    plain_head = markup.sub("", head)
+    plain_body = markup.sub("", body)
+    assert "3m 34s" in plain_body
+    assert "avg 2.0 MB/s" in plain_body
+    assert cells(plain_head[: plain_head.index("movie.mkv")]) == cells(
+        plain_body[: plain_body.index("✓")]
+    )
+    for width in (60, 80, 100, 120):
+        out = render_entry(rec, th, selected=True, now=now, exists=True, width=width)
+        for line in out.splitlines():
+            assert cells(markup.sub("", line)) <= width
 
 
 def test_render_entry_never_says_ago(th):

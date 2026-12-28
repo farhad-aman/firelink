@@ -409,9 +409,19 @@ class DownloadTable(Static):
             return
         self.refresh_view()
 
+    def _render_width(self) -> int:
+        if self.size.width:
+            return self.size.width
+        parent = getattr(self, "parent", None)
+        if parent is not None and parent.content_size.width:
+            return parent.content_size.width
+        if self.is_attached and self.app.size.width > 4:
+            return self.app.size.width - 4
+        return 100
+
     def refresh_view(self) -> None:
         self.frame += 1
-        width = self.size.width or 100
+        width = self._render_width()
         lines: list[str] = []
         for index, row in enumerate(self.rows):
             selected = index == self.cursor

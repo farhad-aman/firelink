@@ -3,17 +3,43 @@ from pathlib import Path
 
 from textual.widgets import Static
 
-from .. import clock
-from ..format import ellipsize, human_bytes, pad
-from ..theme import Theme, glyph
-from .table import escape
+from .. import clock, config, routing
+from ..format import (
+    cells,
+    ellipsize,
+    human_bytes,
+    human_duration,
+    human_speed,
+    pad,
+    rpad,
+)
+from ..theme import Theme, glyph, icon_for
+from .table import _MARKUP, FOLDER_CELL, ICON_CELL, MAX_ROW_WIDTH, SIZE_CELL, escape
 
 MAX_ROWS = 200
+_DEFAULT_CATEGORIES = config.defaults().categories
 
 
 def record_path(record: dict) -> Path | None:
     raw = record.get("path") or ""
     return Path(raw) if raw else None
+
+
+def _category_for(
+    record: dict, categories: dict[str, config.Category] | None = None
+) -> config.Category:
+    table = categories if categories is not None else _DEFAULT_CATEGORIES
+    name = (record.get("category") or "").strip().lower()
+    if name in table:
+        return table[name]
+    raw_name = record.get("name") or ""
+    if raw_name:
+        return routing.resolve(record.get("url") or "", raw_name, config.defaults()).category
+    return routing.OTHER
+
+
+def _paint(text: str, color: str, theme: Theme) -> str:
+    return text if theme.mono else f"[{color}]{text}[/]"
 
 
 def render_entry(
@@ -23,31 +49,72 @@ def render_entry(
     now: int,
     exists: bool | None = None,
     width: int = 100,
+    categories: dict[str, config.Category] | None = None,
 ) -> str:
-    row_w = min(width, 140)
+    row_w = min(width, MAX_ROW_WIDTH)
     ok = record.get("status") == "ok"
-    mark = ("✓" if ok else "✕") if theme.icons else ("[ok]" if ok else "[fail]")
-    marker = "▌" if selected else " "
+    cat = _category_for(record, categories)
+
+    if selected:
+        marker = _paint("▌", cat.hue, theme)
+    else:
+        marker = " "
+    icon = pad(icon_for(cat, theme), ICON_CELL)
+
     raw_name = record.get("name", "") or "(unnamed)"
+    if record.get("proxy"):
+        raw_name = f'{raw_name} {glyph("🌐", theme.icons)}'
+
     size = human_bytes(int(record.get("bytes", 0) or 0))
-    category = record.get("category", "")
-    when = clock.stamp(record.get("ts"), now).ljust(clock.CELL)
+    show_folder = row_w >= 80
+    folder_text = rpad(cat.name.upper(), FOLDER_CELL) if show_folder else ""
+    folder_w = (2 + cells(folder_text)) if show_folder else 0
+    sizes_w = max(cells(size), SIZE_CELL if row_w >= 80 else 10)
+    right_w = sizes_w + folder_w
+    name_width = max(16, row_w - 5 - right_w - 2)
+    label = escape(pad(ellipsize(raw_name, name_width), name_width))
+    label_styled = (
+        label
+        if theme.mono
+        else (f"[bold]{label}[/]" if selected else f"[{theme.dim}]{label}[/]")
+    )
+    sizes_styled = _paint(rpad(size, sizes_w), theme.dim, theme)
+    folder_part = f"  {_paint(folder_text, cat.hue, theme)}" if show_folder else ""
+    head = f"{marker} {icon} {label_styled}  {sizes_styled}{folder_part}"
+
+    mark = ("✓" if ok else "✕") if theme.icons else ("[ok]" if ok else "[fail]")
+    state_label = "done" if ok else "failed"
+    state_color = theme.ok if ok else theme.danger
+    state_text = _paint(f"{mark} {state_label}", state_color, theme)
+
+    meta_parts = [state_text]
+    seconds = int(record.get("seconds", 0) or 0)
+    if ok and seconds > 0:
+        took = f"{glyph('⏱', theme.icons)} {human_duration(seconds)}"
+        if row_w >= 80:
+            avg = int(record.get("avg_bps", 0) or 0) or (
+                int(record.get("bytes", 0) or 0) // seconds
+            )
+            if avg > 0:
+                took = f"{took}  avg {human_speed(avg)}"
+        meta_parts.append(_paint(took, theme.dim, theme))
+
     present = _exists(record) if exists is None else exists
-    missing = "" if present else "  (file gone)"
-    via = f'  {glyph("🌐", theme.icons)}' if record.get("proxy") else ""
-    tail_len = 1 + 1 + len(mark) + 2 + 1 + 10 + 2 + 9 + 1 + clock.CELL + len(missing) + (4 if record.get("proxy") else 0)
-    name_width = max(16, row_w - tail_len)
-    name = escape(pad(ellipsize(raw_name, name_width), name_width))
-    if theme.mono:
-        return f"{marker} {mark}  {name} {size:>10}  {category:<9} {when}{missing}{via}".rstrip()
-    color = theme.ok if ok else theme.danger
-    marker_s = f"[{theme.accent}]{marker}[/]" if selected else marker
-    mark_s = f"[{color}]{mark}[/]"
-    name_s = f"[bold]{name}[/]" if selected else f"[{theme.dim}]{name}[/]"
-    meta_s = f"[{theme.dim}]{size:>10}  {category:<9} {when}[/]"
-    missing_s = f"[{theme.warn}]{missing}[/]" if missing else ""
-    via_s = f"[{theme.dim}]{via}[/]" if via else ""
-    return f"{marker_s} {mark_s}  {name_s} {meta_s}{missing_s}{via_s}"
+    if not present:
+        meta_parts.append(_paint("(file gone)", theme.warn, theme))
+
+    left_body = f"{marker}    " + "  ".join(meta_parts)
+    when = clock.stamp(record.get("ts"), now)
+    when_w = cells(when)
+    left_w = cells(_MARKUP.sub("", left_body))
+    if row_w >= left_w + 2 + when_w:
+        flex = " " * (row_w - left_w - when_w)
+        body = f"{left_body}{flex}{_paint(when, theme.dim, theme)}"
+    elif when_w and row_w >= 5 + when_w:
+        body = f"{left_body}  {_paint(when, theme.dim, theme)}"
+    else:
+        body = left_body
+    return f"{head}\n{body}"
 
 
 def _exists(record: dict) -> bool:
@@ -56,9 +123,10 @@ def _exists(record: dict) -> bool:
 
 
 class CompletedTable(Static):
-    def __init__(self, theme: Theme, **kwargs):
+    def __init__(self, theme: Theme, cfg: config.Config | None = None, **kwargs):
         super().__init__("", markup=True, **kwargs)
         self.theme_data = theme
+        self.cfg = cfg
         self.rows: list[dict] = []
         self.cursor = 0
         self.search_query = ""
@@ -139,7 +207,17 @@ class CompletedTable(Static):
         self.refresh_view()
 
     def cursor_span(self) -> tuple[int, int]:
-        return (self.cursor, 1) if self.rows else (0, 0)
+        return (self.cursor * 3, 3) if self.rows else (0, 0)
+
+    def _render_width(self) -> int:
+        if self.size.width:
+            return self.size.width
+        parent = getattr(self, "parent", None)
+        if parent is not None and parent.content_size.width:
+            return parent.content_size.width
+        if self.is_attached and self.app.size.width > 4:
+            return self.app.size.width - 4
+        return 100
 
     def refresh_view(self) -> None:
         if not self.rows:
@@ -154,9 +232,10 @@ class CompletedTable(Static):
         from .. import history
 
         now = int(time.time())
-        width = self.size.width or 100
+        width = self._render_width()
+        categories = self.cfg.categories if self.cfg is not None else None
         self.update(
-            "\n".join(
+            "\n\n".join(
                 render_entry(
                     record,
                     self.theme_data,
@@ -164,6 +243,7 @@ class CompletedTable(Static):
                     now,
                     self._existing.get(history.key(record)),
                     width=width,
+                    categories=categories,
                 )
                 for index, record in enumerate(self.rows)
             )
