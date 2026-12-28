@@ -53,6 +53,7 @@ jobs:
           formula=tap/Formula/firelink.rb
           sed -i '' -E "s|^  url \".*\"|  url \"${{ steps.tarball.outputs.url }}\"|" "$formula"
           sed -i '' -E "s|^  sha256 \".*\"|  sha256 \"${{ steps.tarball.outputs.sha256 }}\"|" "$formula"
+          sed -i '' -E '/^  revision [0-9]+$/d' "$formula"
 
       - name: Regenerate the Python resources
         run: |
