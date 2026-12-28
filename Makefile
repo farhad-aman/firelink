@@ -8,7 +8,7 @@ LEGACY_SHIM := $(HOME)/.local/bin/dl
 .PHONY: install test uninstall
 
 install: $(PY)
-	$(PY) -m pip install -q -e .
+	$(PY) -m pip install -q --upgrade -e . "yt-dlp[default]"
 	@mkdir -p $(dir $(SHIM))
 	@printf '#!/bin/sh\nexec %s -m firelink "$$@"\n' "$(PY)" > $(SHIM)
 	@chmod 755 $(SHIM)

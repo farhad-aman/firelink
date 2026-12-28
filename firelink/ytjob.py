@@ -4,6 +4,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -253,16 +254,15 @@ def produced_file(state: Path, job: dict) -> Path | None:
     return landed if landed.is_file() else None
 
 
-def _countable(path: Path) -> bool:
-    return path.is_file() and not path.name.endswith(_SKIP_SUFFIXES)
-
-
 def _size(path: Path) -> int:
     # Fragments are renamed and merged away while this counts them.
+    if path.name.endswith(_SKIP_SUFFIXES):
+        return 0
     try:
-        return path.stat().st_size
+        st = path.stat()
     except OSError:
         return 0
+    return st.st_size if stat.S_ISREG(st.st_mode) else 0
 
 
 def bytes_on_disk(directory: Path) -> int:
@@ -270,7 +270,7 @@ def bytes_on_disk(directory: Path) -> int:
     yt-dlp stops reporting bytes once aria2c owns the transfer."""
     if not directory.is_dir():
         return 0
-    return sum(_size(p) for p in directory.iterdir() if _countable(p))
+    return sum(_size(p) for p in directory.iterdir())
 
 
 def clean_scratch(state: Path, job: dict) -> None:

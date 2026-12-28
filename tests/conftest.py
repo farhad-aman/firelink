@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import shutil
 import subprocess
 import sys
 
@@ -111,6 +112,23 @@ def no_format_probe(monkeypatch):
     from firelink import formats
 
     monkeypatch.setattr(formats, "probe", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def assume_ffmpeg(monkeypatch):
+    """Default to ffmpeg being present on clean CI runners.
+
+    Tests covering missing-ffmpeg behavior monkeypatch shutil.which or
+    ytjob.ffmpeg_available directly, overriding this fixture.
+    """
+    real_which = shutil.which
+
+    def _which(name, *args, **kwargs):
+        if name == "ffmpeg":
+            return real_which(name, *args, **kwargs) or "/usr/bin/ffmpeg"
+        return real_which(name, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", _which)
 
 
 @pytest.fixture
