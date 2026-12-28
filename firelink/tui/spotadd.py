@@ -26,11 +26,13 @@ class SpotifyAdder:
         state: Path | None = None,
         spawn=None,
         progress=None,
+        explicit_dir: Path | None = None,
     ):
         self.host = host
         self.cfg = cfg
         self.urls = list(urls)
         self.state = state or STATE_DIR
+        self.explicit_dir = explicit_dir
         self._spawn = spawn or default_spawn
         self._progress = progress
         self.notes: list[str] = []
@@ -100,7 +102,9 @@ class SpotifyAdder:
         without the wider list its name is lost and the playlist comes up
         quietly short.
         """
-        jobs = spotflow.jobs_for(accepted, self.cfg, spotflow.music_dir(self.cfg))
+        jobs = spotflow.jobs_for(
+            accepted, self.cfg, self.explicit_dir or spotflow.music_dir(self.cfg)
+        )
         for job in jobs:
             self._spawn(job, self.state, self.cfg.general.max_concurrent)
         self.queued = jobs

@@ -48,7 +48,7 @@ def isolate_state(tmp_path, monkeypatch):
     from firelink import browser, config as config_module
     from firelink import daemon, hook, watch
     from firelink.tui import app as app_module
-    from firelink.tui import modals, preview, spotadd, spotapp, ytadd, ytflow
+    from firelink.tui import modals, spotadd, ytadd, ytflow
 
     monkeypatch.setattr(browser, "SUPPORT", tmp_path / "browser-support")
     monkeypatch.setattr(browser, "LINUX_CONFIG", tmp_path / "browser-linux-config")
@@ -72,7 +72,7 @@ def isolate_state(tmp_path, monkeypatch):
     for module in (config_module, entry, app_module):
         monkeypatch.setattr(module, "CONFIG_FILE", config_dir / "config.toml")
     for module in (
-        config_module, daemon, hook, watch, app_module, preview, spotadd, spotapp, ytadd, ytflow
+        config_module, daemon, hook, watch, app_module, spotadd, ytadd, ytflow
     ):
         monkeypatch.setattr(module, "STATE_DIR", where, raising=False)
     # The add box pre-fills from the real clipboard, which could hold anything.

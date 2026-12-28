@@ -31,12 +31,12 @@ COMMAND_VALUES = {
 
 # (short, long, help, takes): takes is "dir", "file", "text" or "".
 ADD_FLAGS = (
-    ("d", "dir", "destination folder for this download", "dir"),
+    ("d", "detach", "queue and exit without opening the dashboard", ""),
+    ("o", "dir", "destination folder for this download", "dir"),
     ("f", "file", "queue URLs from a file, or - for stdin", "file"),
     ("p", "proxy", "download through the proxy", ""),
     ("H", "", "extra request header, Key: Value", "text"),
     ("c", "checksum", "verify against a checksum, sha256=<hex>", "text"),
-    ("", "no-preview", "queue and exit without the live preview", ""),
     ("", "version", "print the installed version", ""),
     ("h", "help", "show usage", ""),
 )
@@ -113,7 +113,7 @@ _firelink() {{
   local cur="${{COMP_WORDS[COMP_CWORD]}}"
   local prev="${{COMP_WORDS[COMP_CWORD-1]}}"
   case "$prev" in
-    -d|--dir) COMPREPLY=($(compgen -d -- "$cur")); return ;;
+    -o|--dir) COMPREPLY=($(compgen -d -- "$cur")); return ;;
     -f|--file) COMPREPLY=($(compgen -f -- "$cur")); return ;;
   esac
   if [[ $COMP_CWORD -eq 1 ]]; then

@@ -2,7 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import checksum, cli, config, daemon, install, legacy, routing
+from . import checksum, cli, config, daemon, install, legacy
 from .config import CONFIG_FILE
 from .rpc import Aria2Error, Aria2Unreachable
 
@@ -18,12 +18,17 @@ def __getattr__(name: str):
 
         globals()["spotify"] = spotify_mod
         return spotify_mod
-    if name in ("Request", "run_preview"):
-        from .tui.preview import Request, run_preview
+    if name in ("InitialAdd", "run_tui"):
+        from .tui.app import InitialAdd, run_tui
 
-        globals()["Request"] = Request
-        globals()["run_preview"] = run_preview
+        globals()["InitialAdd"] = InitialAdd
+        globals()["run_tui"] = run_tui
         return globals()[name]
+    if name == "watch":
+        from . import watch as watch_mod
+
+        globals()["watch"] = watch_mod
+        return watch_mod
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -33,17 +38,17 @@ def _lazy(name: str):
 USAGE = """\
 firelink — download manager
 
-  firelink <url> [url...]        queue downloads
+  firelink <url> [url...]        queue downloads and open the dashboard
+  firelink -d <url> [url...]     queue downloads in the background (no TUI)
   firelink -f <file|->           queue URLs from a file or stdin
-  firelink -d <dir> <url>        override the destination for this download
+  firelink -o <dir> <url>        override the destination for this download
   firelink -p <url>              download through the sing-box proxy
   firelink -H "Key: Value"       extra request header (repeatable)
   firelink -c sha256=<hex>       verify the download against a checksum
   firelink <spotify url>         a track, album or playlist (audio from YouTube)
   firelink <magnet:…>            magnet link
   firelink file.torrent          torrent file, local or over http
-  --no-preview                   queue and exit without attaching the live preview
-  firelink                       open the TUI
+  firelink                       open the dashboard
   firelink --version             print the installed version
 
   firelink ls [name]             list downloads, optionally matching a name (--json)
@@ -93,12 +98,14 @@ class _Parser(argparse.ArgumentParser):
 def _add_parser() -> _Parser:
     parser = _Parser(prog="firelink", add_help=False)
     parser.add_argument("urls", nargs="*")
-    parser.add_argument("-d", "--dir", dest="directory")
+    parser.add_argument("-o", "--dir", dest="directory")
     parser.add_argument("-f", "--file", dest="url_file")
     parser.add_argument("-p", "--proxy", action="store_true")
     parser.add_argument("-H", dest="headers", action="append", default=[])
     parser.add_argument("-c", "--checksum", dest="digest")
-    parser.add_argument("--no-preview", dest="preview", action="store_false", default=True)
+    parser.add_argument(
+        "-d", "--detach", "--no-preview", dest="detach", action="store_true", default=False
+    )
     return parser
 
 
@@ -120,40 +127,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except KeyboardInterrupt:
         return 130
-
-
-def _run_youtube(cfg, urls: list[str], proxy: bool, interactive: bool) -> int:
-    """YouTube needs yt-dlp: aria2 cannot resolve a watch page into streams."""
-    if not _lazy("ytdlp").available():
-        print(f"firelink: yt-dlp not found — run `{install.update_command()}`", file=sys.stderr)
-        return 1
-    if not interactive:
-        print("firelink: YouTube downloads need a terminal to choose quality", file=sys.stderr)
-        return 1
-
-    from .tui.ytflow import run_youtube
-
-    lines, cancelled = run_youtube(cfg, urls, proxy)
-    for line in lines:
-        print(line)
-    return 130 if cancelled else 0
-
-
-def _run_spotify(cfg, urls: list[str], interactive: bool) -> int:
-    """Spotify needs yt-dlp: the audio is fetched from YouTube, not Spotify."""
-    if not _lazy("ytdlp").available():
-        print(f"firelink: yt-dlp not found — run `{install.update_command()}`", file=sys.stderr)
-        return 1
-    if not interactive:
-        print("firelink: Spotify downloads need a terminal to confirm matches", file=sys.stderr)
-        return 1
-
-    from .tui.spotapp import run_spotify
-
-    lines, cancelled = run_spotify(cfg, urls)
-    for line in lines:
-        print(line)
-    return 130 if cancelled else 0
 
 
 def _run_yt_command(command: str, job_id: str, state: Path) -> int:
@@ -230,7 +203,7 @@ def _run(args: list[str]) -> int:
         return 0
 
     command = args[0] if args and args[0] in SUBCOMMANDS else None
-    preview, proxy, headers = True, False, []
+    detach, proxy, headers = False, False, []
     explicit_dir: Path | None = None
     urls: list[str] = []
     digest = ""
@@ -239,7 +212,7 @@ def _run(args: list[str]) -> int:
         _check_flags(command, args[1:])
     else:
         opts = _add_parser().parse_args(args)
-        preview, proxy, headers = opts.preview, opts.proxy, opts.headers
+        detach, proxy, headers = opts.detach, opts.proxy, opts.headers
         if any(any(ch in h for ch in ("\r", "\n", "\x00")) for h in headers):
             raise ArgError("header cannot contain newlines")
         if opts.digest:
@@ -256,6 +229,8 @@ def _run(args: list[str]) -> int:
             except OSError as exc:
                 raise ArgError(str(exc)) from None
         urls += list(opts.urls)
+        if detach and not urls:
+            raise ArgError("-d/--detach requires at least one URL")
 
     legacy.adopt(
         legacy.LEGACY_CONFIG_DIR, legacy.LEGACY_STATE_DIR, config.CONFIG_DIR, config.STATE_DIR
@@ -334,74 +309,90 @@ def _run(args: list[str]) -> int:
         return watch.run(cfg, client)
 
     if urls:
-        # Split before ytdlp is asked: the audio comes from YouTube, but the
-        # address that names the track is Spotify's and only this path reads it.
         spotify_mod = _lazy("spotify")
-        songs = [u for u in urls if spotify_mod.is_spotify(u)]
-        urls = [u for u in urls if u not in songs]
-        if songs:
-            rc = _run_spotify(cfg, songs, preview and sys.stdout.isatty())
-            if rc or not urls:
-                return rc
         ytdlp_mod = _lazy("ytdlp")
-        tube = [u for u in urls if ytdlp_mod.handles(u)]
-        urls = [u for u in urls if u not in tube]
-        if tube:
-            rc = _run_youtube(cfg, tube, proxy, preview and sys.stdout.isatty())
-            if rc or not urls:
-                return rc
-
-    if urls:
-        daemon.bump_generation(config.STATE_DIR)
-        interactive = preview and sys.stdout.isatty()
-        if not interactive:
-            rc, _gids = cli.cmd_add(
-                urls, cfg, client, explicit_dir, proxy=proxy, headers=headers, digest=digest
-            )
+        songs = [u for u in urls if spotify_mod.is_spotify(u)]
+        remaining = [u for u in urls if u not in songs]
+        tube = [u for u in remaining if ytdlp_mod.handles(u)]
+        direct = [u for u in remaining if u not in tube]
+        headless = detach or not sys.stdout.isatty()
+        if headless:
+            if (songs or tube) and not ytdlp_mod.available():
+                print(
+                    f"firelink: yt-dlp not found — run `{install.update_command()}`",
+                    file=sys.stderr,
+                )
+                return 1
+            if songs:
+                print(
+                    "firelink: Spotify downloads need a terminal to confirm matches",
+                    file=sys.stderr,
+                )
+                return 1
+            rc = 0
+            if tube:
+                watch_mod = _lazy("watch")
+                for url in tube:
+                    ok = watch_mod.catch_youtube(
+                        url,
+                        cfg,
+                        headers=headers,
+                        state=config.STATE_DIR,
+                        explicit_dir=explicit_dir,
+                        proxy=proxy,
+                    )
+                    if not ok:
+                        rc = 1
+            if direct:
+                daemon.bump_generation(config.STATE_DIR)
+                add_rc, _gids = cli.cmd_add(
+                    direct, cfg, client, explicit_dir, proxy=proxy, headers=headers, digest=digest
+                )
+                rc = rc or add_rc
             return rc
 
-        if not all(cli.looks_like_url(u) for u in urls):
+        bad = [u for u in urls if not cli.looks_like_url(u)]
+        if bad:
+            for value in bad:
+                print(f"firelink: not a URL: {value!r}", file=sys.stderr)
+            print("firelink: run `firelink --help` for usage", file=sys.stderr)
+            return 1
+        if (songs or tube) and not ytdlp_mod.available():
+            print(
+                f"firelink: yt-dlp not found — run `{install.update_command()}`",
+                file=sys.stderr,
+            )
+            return 1
+        if direct:
+            daemon.bump_generation(config.STATE_DIR)
+        from . import instance
+
+        holder = instance.holder(config.STATE_DIR)
+        if holder:
+            if songs or tube:
+                print(
+                    f"firelink is already running (pid {holder}) — "
+                    f"press a in that window to add it",
+                    file=sys.stderr,
+                )
+                return 1
             rc, gids = cli.cmd_add(
-                urls, cfg, client, explicit_dir, proxy=proxy, headers=headers, digest=digest
+                direct, cfg, client, explicit_dir, proxy=proxy, headers=headers, digest=digest
             )
             if gids:
-                lines, _cancelled = _lazy("run_preview")(cfg, client, gids=gids)
-                for line in lines:
-                    print(line)
+                print("  watch it in the open firelink window")
             return rc
-
-        request_cls = _lazy("Request")
-        pending = []
-        for url in urls:
-            name = routing.filename_from_url(url)
-            resolved = routing.resolve(url, name, cfg)
-            where = explicit_dir if explicit_dir is not None else resolved.path
-            pending.append(request_cls(url, name or url, where, resolved.category))
-
-        outcome = {"rc": 0}
-
-        def queue(chosen, decisions=None):
-            rc, gids = cli.cmd_add(
-                urls, cfg, client, explicit_dir, chosen or None, proxy,
-                decisions or None, headers, digest,
-            )
-            outcome["rc"] = rc
-            return gids
-
-        lines, cancelled = _lazy("run_preview")(
-            cfg, client, pending=pending, queue=queue, pick_paths=explicit_dir is None
+        return _lazy("run_tui")(
+            cfg,
+            client,
+            initial=_lazy("InitialAdd")(tuple(urls), explicit_dir, proxy, tuple(headers), digest),
         )
-        for line in lines:
-            print(line)
-        return 130 if cancelled else outcome["rc"]
 
     if not sys.stdout.isatty():
         print("firelink: not a terminal — try `firelink ls`", file=sys.stderr)
         return 1
 
-    from .tui.app import run_tui
-
-    return run_tui(cfg, client)
+    return _lazy("run_tui")(cfg, client)
 
 
 if __name__ == "__main__":

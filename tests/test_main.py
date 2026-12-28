@@ -43,38 +43,37 @@ def _wire(monkeypatch, tmp_path, isatty, calls):
     monkeypatch.setattr(cli, "cmd_add", lambda *a, **k: (0, ["gidX"]))
     monkeypatch.setattr("sys.stdout.isatty", lambda: isatty)
 
-    def fake_preview(cfg, client, gids=(), pending=(), queue=None, pick_paths=True):
-        calls.append({"gids": gids, "pending": pending, "queue": queue, "pick_paths": pick_paths})
-        if queue is not None:
-            queue([None] * len(pending))
-        return ["  done"], False
+    def fake_tui(cfg, client, state=None, initial=None):
+        calls.append({"cfg": cfg, "client": client, "state": state, "initial": initial})
+        return 0
 
-    monkeypatch.setattr(entry, "run_preview", fake_preview)
+    monkeypatch.setattr(entry, "run_tui", fake_tui)
 
 
-def test_url_with_a_tty_attaches_the_preview(monkeypatch, tmp_path, capsys):
+def test_url_with_a_tty_opens_the_unified_dashboard(monkeypatch, tmp_path):
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
     assert entry.main(["https://e.com/a.iso"]) == 0
     assert len(calls) == 1
-    assert "done" in capsys.readouterr().out
+    assert calls[0]["initial"].urls == ("https://e.com/a.iso",)
 
 
-def test_url_without_a_tty_does_not_attach(monkeypatch, tmp_path):
+def test_url_without_a_tty_queues_without_opening_dashboard(monkeypatch, tmp_path):
     calls = []
     _wire(monkeypatch, tmp_path, False, calls)
     assert entry.main(["https://e.com/a.iso"]) == 0
     assert calls == []
 
 
-def test_no_preview_flag_suppresses_attachment(monkeypatch, tmp_path):
+@pytest.mark.parametrize("flag", ["-d", "--detach", "--no-preview"])
+def test_detach_flag_suppresses_dashboard(monkeypatch, tmp_path, flag):
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
-    assert entry.main(["--no-preview", "https://e.com/a.iso"]) == 0
+    assert entry.main([flag, "https://e.com/a.iso"]) == 0
     assert calls == []
 
 
-def test_no_preview_flag_is_not_treated_as_a_url(monkeypatch, tmp_path):
+def test_detach_flag_is_not_treated_as_a_url(monkeypatch, tmp_path):
     from firelink import cli
 
     seen = []
@@ -86,28 +85,25 @@ def test_no_preview_flag_is_not_treated_as_a_url(monkeypatch, tmp_path):
         return 0, ["gidX"]
 
     monkeypatch.setattr(cli, "cmd_add", record)
-    entry.main(["--no-preview", "https://e.com/a.iso"])
+    entry.main(["-d", "https://e.com/a.iso"])
     assert seen == [["https://e.com/a.iso"]]
 
 
-def test_failed_add_returns_one_without_attaching(monkeypatch, tmp_path):
-    from firelink import cli
-
+def test_bad_url_in_interactive_mode_returns_one_without_opening_dashboard(
+    monkeypatch, tmp_path, capsys
+):
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
-    monkeypatch.setattr(cli, "cmd_add", lambda *a, **k: (1, []))
     assert entry.main(["oops"]) == 1
     assert calls == []
+    assert "not a URL" in capsys.readouterr().err
 
 
-def test_partial_add_still_attaches_for_the_successes(monkeypatch, tmp_path):
-    from firelink import cli
-
+def test_mixed_valid_and_bad_url_rejected_before_opening_dashboard(monkeypatch, tmp_path):
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
-    monkeypatch.setattr(cli, "cmd_add", lambda *a, **k: (1, ["gidX"]))
-    assert entry.main(["https://e.com/a.iso", "https://e.com/b.iso"]) == 1
-    assert len(calls) == 1
+    assert entry.main(["https://e.com/a.iso", "oops"]) == 1
+    assert calls == []
 
 
 def test_ctrl_c_returns_130(monkeypatch):
@@ -118,33 +114,31 @@ def test_ctrl_c_returns_130(monkeypatch):
     assert entry.main(["ls"]) == 130
 
 
-def test_interactive_run_goes_through_the_picker(monkeypatch, tmp_path):
+def test_proxy_header_checksum_and_dir_reach_initial_add(monkeypatch, tmp_path):
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
-    assert entry.main(["https://e.com/a.iso"]) == 0
-    assert calls, "run_preview was not called"
-    assert calls[0].get("pending"), "no pending requests were passed"
-    assert calls[0].get("queue") is not None
-
-
-def test_proxy_flag_reaches_cmd_add(monkeypatch, tmp_path):
-    from firelink import cli
-
-    seen = {}
-    calls = []
-    _wire(monkeypatch, tmp_path, True, calls)
-
-    def record(urls, cfg, client, explicit_dir, chosen=None, proxy=False,
-               decisions=None, headers=None, digest=""):
-        seen["urls"] = urls
-        seen["proxy"] = proxy
-        seen["headers"] = headers
-        return 0, ["gidX"]
-
-    monkeypatch.setattr(cli, "cmd_add", record)
-    entry.main(["-p", "https://e.com/a.iso"])
-    assert seen["proxy"] is True
-    assert seen["urls"] == ["https://e.com/a.iso"]
+    digest = "sha256=" + "a" * 64
+    assert (
+        entry.main(
+            [
+                "-p",
+                "-o",
+                str(tmp_path / "dest"),
+                "-H",
+                "Referer: https://x/",
+                "-c",
+                digest,
+                "https://e.com/a.iso",
+            ]
+        )
+        == 0
+    )
+    init = calls[0]["initial"]
+    assert init.urls == ("https://e.com/a.iso",)
+    assert init.explicit_dir == tmp_path / "dest"
+    assert init.proxy is True
+    assert init.headers == ("Referer: https://x/",)
+    assert init.digest == f"sha-256={'a' * 64}"
 
 
 def _record_add(monkeypatch, seen):
@@ -155,16 +149,29 @@ def _record_add(monkeypatch, seen):
         seen["urls"] = urls
         seen["proxy"] = proxy
         seen["headers"] = headers
+        seen["dir"] = explicit_dir
+        seen["digest"] = digest
         return 0, ["gidX"]
 
     monkeypatch.setattr(cli, "cmd_add", record)
+
+
+def test_detached_proxy_flag_reaches_cmd_add(monkeypatch, tmp_path):
+    seen = {}
+    calls = []
+    _wire(monkeypatch, tmp_path, True, calls)
+    _record_add(monkeypatch, seen)
+    entry.main(["-d", "-p", "https://e.com/a.iso"])
+    assert seen["proxy"] is True
+    assert seen["urls"] == ["https://e.com/a.iso"]
+    assert calls == []
 
 
 def test_long_proxy_flag_is_accepted(monkeypatch, tmp_path):
     seen = {}
     _wire(monkeypatch, tmp_path, True, [])
     _record_add(monkeypatch, seen)
-    entry.main(["--proxy", "https://e.com/a.iso"])
+    entry.main(["-d", "--proxy", "https://e.com/a.iso"])
     assert seen["proxy"] is True
 
 
@@ -172,41 +179,65 @@ def test_without_the_flag_the_proxy_stays_off(monkeypatch, tmp_path):
     seen = {}
     _wire(monkeypatch, tmp_path, True, [])
     _record_add(monkeypatch, seen)
-    entry.main(["https://e.com/a.iso"])
+    entry.main(["-d", "https://e.com/a.iso"])
     assert seen["proxy"] is False
 
 
-def test_the_proxy_flag_is_not_treated_as_a_url(monkeypatch, tmp_path):
-    seen = {}
-    _wire(monkeypatch, tmp_path, True, [])
-    _record_add(monkeypatch, seen)
-    entry.main(["-p", "https://e.com/a.iso"])
-    assert seen["urls"] == ["https://e.com/a.iso"]
-
-
-def test_a_youtube_url_takes_the_yt_dlp_route(monkeypatch, tmp_path):
+def test_a_youtube_url_opens_the_unified_dashboard(monkeypatch, tmp_path):
     calls = []
-    seen = {}
+    _wire(monkeypatch, tmp_path, True, calls)
+    monkeypatch.setattr(entry.ytdlp, "available", lambda: True)
+    assert entry.main(["https://youtu.be/abc123"]) == 0
+    assert len(calls) == 1
+    assert calls[0]["initial"].urls == ("https://youtu.be/abc123",)
+
+
+def test_a_spotify_url_opens_the_unified_dashboard(monkeypatch, tmp_path):
+    calls = []
+    _wire(monkeypatch, tmp_path, True, calls)
+    monkeypatch.setattr(entry.ytdlp, "available", lambda: True)
+    assert entry.main(["https://open.spotify.com/track/xyz"]) == 0
+    assert len(calls) == 1
+    assert calls[0]["initial"].urls == ("https://open.spotify.com/track/xyz",)
+
+
+def test_detached_youtube_url_uses_catch_youtube(monkeypatch, tmp_path):
+    calls = []
+    caught = []
     _wire(monkeypatch, tmp_path, True, calls)
     monkeypatch.setattr(entry.ytdlp, "available", lambda: True)
     monkeypatch.setattr(
-        "firelink.tui.ytflow.run_youtube",
-        lambda cfg, urls, proxy=False: (seen.update(urls=urls, proxy=proxy) or ([], False)),
+        entry.watch,
+        "catch_youtube",
+        lambda url, cfg, headers=(), state=None, explicit_dir=None, proxy=False: (
+            caught.append((url, explicit_dir, proxy, headers)) or True
+        ),
     )
-    assert entry.main(["https://youtu.be/abc123"]) == 0
-    assert seen["urls"] == ["https://youtu.be/abc123"]
-    assert calls == [], "must not go through the aria2 preview"
+    assert (
+        entry.main(
+            [
+                "-d",
+                "-p",
+                "-o",
+                str(tmp_path / "vid"),
+                "-H",
+                "X-Test: 1",
+                "https://youtu.be/abc123",
+            ]
+        )
+        == 0
+    )
+    assert calls == []
+    assert caught == [("https://youtu.be/abc123", tmp_path / "vid", True, ["X-Test: 1"])]
 
 
-def test_a_normal_url_never_takes_the_yt_dlp_route(monkeypatch, tmp_path):
+def test_detached_youtube_failure_returns_one(monkeypatch, tmp_path):
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
-    monkeypatch.setattr(
-        "firelink.tui.ytflow.run_youtube",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not be called")),
-    )
-    assert entry.main(["https://e.com/a.iso"]) == 0
-    assert calls
+    monkeypatch.setattr(entry.ytdlp, "available", lambda: True)
+    monkeypatch.setattr(entry.watch, "catch_youtube", lambda *a, **k: False)
+    assert entry.main(["-d", "https://youtu.be/abc123"]) == 1
+    assert calls == []
 
 
 def test_missing_yt_dlp_is_reported_plainly(monkeypatch, tmp_path, capsys):
@@ -219,84 +250,54 @@ def test_missing_yt_dlp_is_reported_plainly(monkeypatch, tmp_path, capsys):
     assert entry.install.update_command() in err
 
 
-def test_youtube_without_a_terminal_explains_itself(monkeypatch, tmp_path, capsys):
+def test_spotify_without_a_terminal_or_detached_explains_itself(monkeypatch, tmp_path, capsys):
     calls = []
     _wire(monkeypatch, tmp_path, False, calls)
     monkeypatch.setattr(entry.ytdlp, "available", lambda: True)
-    assert entry.main(["https://youtu.be/abc123"]) == 1
+    assert entry.main(["https://open.spotify.com/track/xyz"]) == 1
+    assert "need a terminal" in capsys.readouterr().err
+
+    _wire(monkeypatch, tmp_path, True, calls)
+    assert entry.main(["-d", "https://open.spotify.com/track/xyz"]) == 1
     assert "need a terminal" in capsys.readouterr().err
 
 
-def test_a_cancelled_picker_returns_130(monkeypatch, tmp_path):
+def test_direct_url_with_open_dashboard_queues_without_second_window(
+    monkeypatch, tmp_path, capsys
+):
+    from firelink import instance
+
     calls = []
+    seen = {}
     _wire(monkeypatch, tmp_path, True, calls)
-
-    def cancelled_preview(cfg, client, gids=(), pending=(), queue=None, pick_paths=True):
-        calls.append({"gids": gids, "pending": pending, "queue": queue, "pick_paths": pick_paths})
-        return ["  cancelled — nothing queued"], True
-
-    monkeypatch.setattr(entry, "run_preview", cancelled_preview)
-    assert entry.main(["https://e.com/a.iso"]) == 130
-
-
-def test_a_cancelled_picker_never_queues(monkeypatch, tmp_path):
-    from firelink import cli
-
-    added = []
-    calls = []
-    _wire(monkeypatch, tmp_path, True, calls)
-    monkeypatch.setattr(cli, "cmd_add", lambda *a, **k: (added.append(a) or (0, ["gidX"])))
-    monkeypatch.setattr(
-        entry, "run_preview", lambda *a, **k: (["  cancelled — nothing queued"], True)
-    )
-    entry.main(["https://e.com/a.iso"])
-    assert added == []
-
-
-def test_explicit_dir_skips_the_picker(monkeypatch, tmp_path):
-    """-d names the folder, so nothing is asked about it — but the download
-    still goes through the duplicate check."""
-    calls = []
-    _wire(monkeypatch, tmp_path, True, calls)
-    entry.main(["-d", str(tmp_path / "x"), "https://e.com/a.iso"])
-    assert calls
-    assert calls[0]["pick_paths"] is False
-    assert calls[0]["pending"], "still needs a request to run the duplicate check on"
-    assert calls[0]["pending"][0].default_dir == tmp_path / "x"
-
-
-def test_a_plain_url_still_opens_the_picker(monkeypatch, tmp_path):
-    calls = []
-    _wire(monkeypatch, tmp_path, True, calls)
-    entry.main(["https://e.com/a.iso"])
-    assert calls[0]["pick_paths"] is True
-
-
-def test_no_preview_skips_the_picker(monkeypatch, tmp_path):
-    calls = []
-    _wire(monkeypatch, tmp_path, True, calls)
-    entry.main(["--no-preview", "https://e.com/a.iso"])
+    _record_add(monkeypatch, seen)
+    monkeypatch.setattr(instance, "holder", lambda state: 4242)
+    assert entry.main(["https://e.com/a.iso"]) == 0
     assert calls == []
+    assert seen["urls"] == ["https://e.com/a.iso"]
+    assert "open firelink window" in capsys.readouterr().out
 
 
-def test_non_tty_skips_the_picker(monkeypatch, tmp_path):
-    calls = []
-    _wire(monkeypatch, tmp_path, False, calls)
-    entry.main(["https://e.com/a.iso"])
-    assert calls == []
+def test_youtube_url_with_open_dashboard_tells_user_to_press_a(
+    monkeypatch, tmp_path, capsys
+):
+    from firelink import instance
 
-
-def test_a_bad_url_is_rejected_before_the_picker_opens(monkeypatch, tmp_path, capsys):
-    """Do not make someone choose a folder for a typo."""
     calls = []
     _wire(monkeypatch, tmp_path, True, calls)
-    monkeypatch.undo()
-    _wire(monkeypatch, tmp_path, True, calls)
-    from firelink import cli
-
-    monkeypatch.setattr(cli, "cmd_add", lambda *a, **k: (1, []))
-    assert entry.main(["not-a-url"]) == 1
+    monkeypatch.setattr(entry.ytdlp, "available", lambda: True)
+    monkeypatch.setattr(instance, "holder", lambda state: 4242)
+    assert entry.main(["https://youtu.be/abc123"]) == 1
     assert calls == []
+    assert "press a in that window" in capsys.readouterr().err
+
+
+def test_bare_firelink_opens_dashboard(monkeypatch, tmp_path):
+    calls = []
+    _wire(monkeypatch, tmp_path, True, calls)
+    assert entry.main([]) == 0
+    assert len(calls) == 1
+    assert calls[0]["initial"] is None
 
 
 def test_history_never_starts_the_daemon(tmp_path, monkeypatch, capsys):

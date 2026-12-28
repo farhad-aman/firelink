@@ -149,23 +149,3 @@ async def test_the_dashboard_starts_a_stranded_queue_when_it_opens(
     async with app.run_test() as pilot:
         await pilot.pause()
     assert spawned == [job["id"]]
-
-
-async def test_the_preview_does_not_start_other_peoples_downloads(
-    sandbox_cfg, tmp_path, monkeypatch, spawned
-):
-    from firelink.tui import app as app_module
-    from firelink.tui.preview import PreviewApp
-    from tests.test_app import FakeClient
-
-    monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
-    (tmp_path / "yt").mkdir(parents=True)
-    ytjob.save(
-        tmp_path / "yt",
-        ytjob.new_job("https://youtu.be/someone-elses", tmp_path / "dest", youtube.DEFAULTS),
-    )
-
-    app = PreviewApp(sandbox_cfg, FakeClient(), gids=["g1"])
-    async with app.run_test() as pilot:
-        await pilot.pause()
-    assert spawned == []

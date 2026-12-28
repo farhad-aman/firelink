@@ -135,7 +135,7 @@ def relocate(path: Path, cfg: Config, url: str) -> Path:
     """Correct the destination when the real filename routes elsewhere.
 
     A file sitting outside the directory URL-based routing chose was pinned by
-    -d or the picker, so it is left alone.
+    -o/--dir or the picker, so it is left alone.
     """
     if not path.exists():
         return path

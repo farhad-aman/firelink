@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from textual.app import App, ComposeResult
@@ -70,6 +71,15 @@ QUEUE_SWEEP = 5.0
 JOB_SWEEP = 60.0
 
 
+@dataclass(frozen=True)
+class InitialAdd:
+    urls: tuple[str, ...]
+    explicit_dir: Path | None = None
+    proxy: bool = False
+    headers: tuple[str, ...] = ()
+    digest: str = ""
+
+
 class FirelinkApp(App):
     CSS = CSS
     BINDINGS = [
@@ -116,10 +126,11 @@ class FirelinkApp(App):
     # business starting the rest of the queue behind the user's back.
     fills_queue = True
 
-    def __init__(self, cfg: Config, client):
+    def __init__(self, cfg: Config, client, initial: InitialAdd | None = None):
         super().__init__()
         self.cfg = cfg
         self.client = client
+        self.initial = initial
         self.theme_data = theme.select(cfg)
         self.started = time.monotonic()
         self.showing_completed = False
@@ -199,6 +210,20 @@ class FirelinkApp(App):
             self._schedule_fill()
             self.set_interval(QUEUE_SWEEP, self._schedule_fill)
         self.call_after_refresh(self._tick_refresh)
+        if self.initial is not None and self.initial.urls:
+            self.call_after_refresh(self._accept_initial)
+
+    def _accept_initial(self) -> None:
+        pending = self.initial
+        self.initial = None
+        if pending is not None and pending.urls:
+            self._accept(
+                list(pending.urls),
+                explicit_dir=pending.explicit_dir,
+                proxy=pending.proxy,
+                headers=list(pending.headers),
+                digest=pending.digest,
+            )
 
     def _schedule_sweep(self) -> None:
         self.run_worker(self.sweep_jobs, thread=True, exclusive=True, group="sweep")
@@ -1041,7 +1066,15 @@ class FirelinkApp(App):
 
         self.push_screen(AddUrlModal(), queue)
 
-    def _accept(self, urls: list[str]) -> None:
+    def _accept(
+        self,
+        urls: list[str],
+        *,
+        explicit_dir: Path | None = None,
+        proxy: bool = False,
+        headers: list[str] | tuple[str, ...] = (),
+        digest: str = "",
+    ) -> None:
         """Split by what can fetch them.
 
         aria2 handed a watch page downloads the HTML, so YouTube URLs go to
@@ -1054,21 +1087,59 @@ class FirelinkApp(App):
         songs = [url for url in urls if spotify.is_spotify(url)]
         if songs:
             rest = [url for url in urls if url not in songs]
-            after = (lambda: self._accept(rest)) if rest else None
-            self._add_spotify(songs, after=after)
+            after = (
+                (
+                    lambda: self._accept(
+                        rest,
+                        explicit_dir=explicit_dir,
+                        proxy=proxy,
+                        headers=headers,
+                        digest=digest,
+                    )
+                )
+                if rest
+                else None
+            )
+            self._add_spotify(songs, after=after, explicit_dir=explicit_dir)
             return
         watches = [url for url in urls if ytdlp.handles(url)]
         direct = [url for url in urls if not ytdlp.handles(url)]
         if not direct:
-            self._add_youtube(watches)
+            self._add_youtube(
+                watches,
+                explicit_dir=explicit_dir,
+                proxy=proxy,
+                headers=headers,
+            )
             return
         # After, not alongside: a duplicate question about a direct URL is
         # already on screen, and the quality picker would land on top of it.
         self.queueing.add(
-            direct, (lambda: self._add_youtube(watches)) if watches else None
+            direct,
+            (
+                lambda: self._add_youtube(
+                    watches,
+                    explicit_dir=explicit_dir,
+                    proxy=proxy,
+                    headers=headers,
+                )
+            )
+            if watches
+            else None,
+            explicit_dir=explicit_dir,
+            proxy=proxy,
+            headers=headers,
+            digest=digest,
         )
 
-    def _add_youtube(self, urls: list[str]) -> None:
+    def _add_youtube(
+        self,
+        urls: list[str],
+        *,
+        explicit_dir: Path | None = None,
+        proxy: bool = False,
+        headers: list[str] | tuple[str, ...] = (),
+    ) -> None:
         if self.youtube_adder is not None:
             self.notify("already asking about a media download", severity="warning")
             return
@@ -1078,34 +1149,41 @@ class FirelinkApp(App):
             self,
             self.cfg,
             urls,
+            proxy=proxy,
             state=STATE_DIR,
             spawn=ytflow.spawn,
             can_burn=self._can_burn,
             progress=lambda msg: self.notify(msg, timeout=2) if msg else None,
+            explicit_dir=explicit_dir,
+            headers=headers,
         )
         self.youtube_adder = adder
         adder.start(self._youtube_added)
 
     def _add_spotify(
-        self, urls: list[str], after: Callable[[], None] | None = None
+        self,
+        urls: list[str],
+        after: Callable[[], None] | None = None,
+        *,
+        explicit_dir: Path | None = None,
     ) -> None:
         if self.spotify_adder is not None:
             self.notify("already asking about a Spotify download", severity="warning")
             return
         self._after_spotify = after
         self.notify("reading Spotify…", timeout=2)
-        adder = spotadd.SpotifyAdder(
-            self,
-            self.cfg,
-            urls,
-            state=STATE_DIR,
-            spawn=ytflow.spawn,
-            progress=lambda done, total: self.notify(
+        kwargs: dict = {
+            "state": STATE_DIR,
+            "spawn": ytflow.spawn,
+            "progress": lambda done, total: self.notify(
                 f"matched {done} of {total}…", timeout=2
             )
             if done in (1, total)
             else None,
-        )
+        }
+        if explicit_dir is not None:
+            kwargs["explicit_dir"] = explicit_dir
+        adder = spotadd.SpotifyAdder(self, self.cfg, urls, **kwargs)
         self.spotify_adder = adder
         adder.start(self._spotify_added)
 
@@ -1259,7 +1337,9 @@ class FirelinkApp(App):
             self.deleting.delete_row(row)
 
 
-def run_tui(cfg: Config, client, state: Path | None = None) -> int:
+def run_tui(
+    cfg: Config, client, state: Path | None = None, initial: InitialAdd | None = None
+) -> int:
     """One dashboard at a time.
 
     Two would each act on the same queue from their own idea of what is in it,
@@ -1274,7 +1354,12 @@ def run_tui(cfg: Config, client, state: Path | None = None) -> int:
         )
         return 1
     try:
-        FirelinkApp(cfg, client).run()
+        app = (
+            FirelinkApp(cfg, client)
+            if initial is None
+            else FirelinkApp(cfg, client, initial=initial)
+        )
+        app.run()
     finally:
         instance.release(where)
     return 0

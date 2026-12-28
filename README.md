@@ -58,13 +58,13 @@ nothing. `firelink --version` and `which firelink` say which one is answering.
 ## Usage
 
 ```
-firelink <url> [url...]        queue downloads and watch them live
+firelink <url> [url...]        queue downloads and open the dashboard
+firelink -d <url> [url...]     queue downloads in the background (no TUI)
 firelink -f <file|->           queue URLs from a file or stdin
-firelink -d <dir> <url>        override the destination for this download
+firelink -o <dir> <url>        override the destination for this download
 firelink -p <url>              download through the sing-box proxy
 firelink -H "Key: Value"       extra request header (repeatable)
-firelink --no-preview <url>    queue and exit without the live preview
-firelink                       open the TUI
+firelink                       open the dashboard
 
 firelink ls                    list downloads
 firelink history [n]           list finished downloads (--failed, --json)
@@ -77,35 +77,19 @@ firelink doctor                check the tools, config, proxy and daemon
 firelink completion <shell>    print a zsh, bash or fish completion script
 ```
 
-Before anything is queued, `firelink` asks where to put each file. The routed folder is
-preselected, so `⏎` accepts it; `↑` `↓` choose another, typing filters the list,
-and `⇥` completes the highlighted path into the input. `Esc` takes the default,
-`Ctrl-C` cancels the whole batch before anything is queued.
+Running `firelink <url>` opens the same unified dashboard as running `firelink`:
+direct links are auto-routed and queued immediately (duplicates still prompt),
+while YouTube and Spotify links open their quality/match modals over the
+dashboard. Use `firelink -d <url>` (or `--detach`) to queue in the background
+without opening the dashboard, and `-o <dir>` (or `--dir`) to override the
+destination folder.
 
-Candidates are the routed folder, folders you have used recently, the other
-category folders, and the current directory. Recents come from your download
-history, so the list improves as you use it.
+Piped or redirected output never opens the dashboard, so scripts and cron
+behave headlessly.
 
-Typing a path starting with `/`, `~`, or `.` switches to browsing the disk:
-`~/pro` lists the real directories under `~` that start with "pro", and a
-trailing slash lists everything one level down. Dotfiles stay hidden until the
-fragment you type starts with a dot. If nothing on disk matches, the last row
-offers to create the directory you typed.
-
-Then `firelink` attaches a live preview showing just those files. Ctrl-C detaches — the
-downloads keep running — and the preview closes itself with a one-line summary
-per file when they finish.
-
-Piped or redirected output never attaches, so scripts and cron behave as before.
-`--no-preview` and `-d <dir>` both skip the picker and the preview.
-
-A destination you choose — with the picker or with `-d` — is never second-guessed
+A destination you choose — with the picker or with `-o` — is never second-guessed
 on completion. Automatic routing only corrects a file that landed in the folder
 its URL implied but turned out to be a different type.
-
-Inside the preview: `space` pause/resume, `l` limit, `o` open, `f` reveal
-in Finder, `d` delete, `↑` `↓` move, `Ctrl-C` detach. Adding, reordering, and the
-Completed tab are dashboard-only — run `firelink` for those.
 
 `firelink ls` shows the live queue and anything that failed. Finished downloads are
 in `firelink history`, which is a file on disk and outlives the daemon; a removed one
@@ -249,7 +233,7 @@ file instead of renaming, destroying the copy rename exists to preserve.
 
 `Esc` cancels the whole batch. Nothing is queued and nothing on disk is touched.
 
-Non-interactive runs — `--no-preview`, piped output, cron — cannot ask, so they
+Non-interactive runs — `-d`/`--detach`, piped output, cron — cannot ask, so they
 behave exactly as before: aria2 auto-renames to `file.1.mkv` and nothing is ever
 overwritten without someone saying so.
 

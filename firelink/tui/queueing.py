@@ -92,10 +92,29 @@ class Queueing:
         self.client = client
         self.history_log = history_log
 
-    def add(self, urls: list[str], after=None) -> None:
+    def add(
+        self,
+        urls: list[str],
+        after=None,
+        *,
+        explicit_dir: Path | None = None,
+        proxy: bool = False,
+        headers: list[str] | tuple[str, ...] = (),
+        digest: str = "",
+    ) -> None:
         records = history.tail(self.history_log, 200)
         flying = in_flight(self.client)
-        self._next(list(urls), 0, after, records=records, flying=flying)
+        self._next(
+            list(urls),
+            0,
+            after,
+            records=records,
+            flying=flying,
+            explicit_dir=explicit_dir,
+            proxy=proxy,
+            headers=headers,
+            digest=digest,
+        )
 
     def _next(
         self,
@@ -104,6 +123,11 @@ class Queueing:
         after=None,
         records: list[dict] | None = None,
         flying: list[dict] | None = None,
+        *,
+        explicit_dir: Path | None = None,
+        proxy: bool = False,
+        headers: list[str] | tuple[str, ...] = (),
+        digest: str = "",
     ) -> None:
         """One URL at a time, so a collision can be asked about before the next
         one is considered."""
@@ -114,7 +138,12 @@ class Queueing:
         while index < len(urls):
             url = urls[index]
             name = routing.filename_from_url(url)
-            resolution = routing.resolve(url, name, self.cfg)
+            routed = routing.resolve(url, name, self.cfg)
+            resolution = (
+                routing.Resolution(explicit_dir, routed.category)
+                if explicit_dir is not None
+                else routed
+            )
             target = resolution.path / name if name else None
             # A torrent is a hash until the swarm says what it holds, so there
             # is no name yet to ask about a collision with.
@@ -134,26 +163,54 @@ class Queueing:
                     """Escape declines this one and moves on — the dashboard has no
                     batch to abandon."""
                     if choice is not None:
-                        self.queue_one(cur_url, cur_res, choice, cur_target)
+                        self.queue_one(
+                            cur_url,
+                            cur_res,
+                            choice,
+                            cur_target,
+                            proxy=proxy,
+                            headers=headers,
+                            digest=digest,
+                        )
                     self._next(
                         urls,
                         next_index,
                         after,
                         records=records,
                         flying=in_flight(self.client),
+                        explicit_dir=explicit_dir,
+                        proxy=proxy,
+                        headers=headers,
+                        digest=digest,
                     )
 
                 self.host.push_screen(
                     DuplicateModal(name or url, collision, human_bytes(collision.size)), decided
                 )
                 return
-            self.queue_one(url, resolution, None, target)
+            self.queue_one(
+                url,
+                resolution,
+                None,
+                target,
+                proxy=proxy,
+                headers=headers,
+                digest=digest,
+            )
             index += 1
         if after is not None:
             after()
 
     def queue_one(
-        self, url: str, resolution, decision: str | None, target: Path | None
+        self,
+        url: str,
+        resolution,
+        decision: str | None,
+        target: Path | None,
+        *,
+        proxy: bool = False,
+        headers: list[str] | tuple[str, ...] = (),
+        digest: str = "",
     ) -> None:
         if decision == duplicates.SKIP:
             self.host.notify(f"skipped {resolution.path.name or url}")
@@ -163,26 +220,31 @@ class Queueing:
             # the command line both check for and the dashboard did not.
             self.host.notify(f"cannot write to {resolution.path}", severity="error")
             return
+        via_proxy = routing.through_proxy(url, self.cfg, forced=proxy)
+        sent = routing.header_lines(routing.headers_for(url, self.cfg)) + list(headers)
         options = cli.add_options(
             self.cfg,
             resolution,
-            routing.through_proxy(url, self.cfg),
+            via_proxy,
             decision,
-            routing.header_lines(routing.headers_for(url, self.cfg)),
+            sent,
+            digest,
         )
         if decision == duplicates.OVERWRITE and target is not None:
             self.host.run_worker(self._replace(url, options, target))
             return
         if torrent.is_torrent_file(url):
-            self.host.rpc(
+            ok = self.host.rpc(
                 f"could not queue {Path(url).name}",
                 lambda: self.client.add_torrent(Path(url).expanduser(), options),
             )
-            return
-        self.host.rpc(
-            f"could not queue {resolution.path.name or url}",
-            lambda: self.client.add_uri([url], options),
-        )
+        else:
+            ok = self.host.rpc(
+                f"could not queue {resolution.path.name or url}",
+                lambda: self.client.add_uri([url], options),
+            )
+        if ok and hasattr(self.host, "call_after_refresh") and hasattr(self.host, "_tick_refresh"):
+            self.host.call_after_refresh(self.host._tick_refresh)
 
     async def _replace(self, url: str, options: dict, target: Path) -> None:
         """Clear the old download out before the replacement starts, so aria2
@@ -203,6 +265,8 @@ class Queueing:
             await settle_then_unlink(self.client, gid, target)
         else:
             unlink_download(target)
-        self.host.rpc(
+        ok = self.host.rpc(
             f"could not queue {target.name}", lambda: self.client.add_uri([url], options)
         )
+        if ok and hasattr(self.host, "call_after_refresh") and hasattr(self.host, "_tick_refresh"):
+            self.host.call_after_refresh(self.host._tick_refresh)

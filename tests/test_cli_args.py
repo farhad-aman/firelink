@@ -31,19 +31,19 @@ def wired(monkeypatch, tmp_path):
 
 
 def test_dir_flag_is_honoured_after_the_url(wired):
-    assert entry.main(["https://e.com/a.iso", "-d", "/tmp/dest"]) == 0
+    assert entry.main(["https://e.com/a.iso", "-o", "/tmp/dest"]) == 0
     assert wired["urls"] == ["https://e.com/a.iso"]
     assert str(wired["dir"]) == "/tmp/dest"
 
 
 def test_dir_flag_is_honoured_before_the_url(wired):
-    assert entry.main(["-d", "/tmp/dest", "https://e.com/a.iso"]) == 0
+    assert entry.main(["-o", "/tmp/dest", "https://e.com/a.iso"]) == 0
     assert wired["urls"] == ["https://e.com/a.iso"]
     assert str(wired["dir"]) == "/tmp/dest"
 
 
 def test_the_directory_never_arrives_as_a_url(wired):
-    entry.main(["https://e.com/a.iso", "-d", "/tmp/dest"])
+    entry.main(["https://e.com/a.iso", "-o", "/tmp/dest"])
     assert "/tmp/dest" not in wired["urls"]
 
 
@@ -53,7 +53,7 @@ def test_long_form_dir_works_too(wired):
 
 
 def test_a_home_relative_directory_is_expanded(wired):
-    entry.main(["https://e.com/a.iso", "-d", "~/Movies"])
+    entry.main(["https://e.com/a.iso", "-o", "~/Movies"])
     assert "~" not in str(wired["dir"])
 
 
@@ -100,12 +100,19 @@ def test_urls_from_a_file_and_the_command_line_are_both_taken(wired, tmp_path):
     ]
 
 
-def test_no_preview_still_skips_the_preview(wired, monkeypatch):
-    attached = []
-    monkeypatch.setattr(entry, "run_preview", lambda *a, **k: attached.append(1) or ([], False))
+@pytest.mark.parametrize("flag", ["-d", "--detach", "--no-preview"])
+def test_detach_flag_skips_the_dashboard_and_queues(wired, monkeypatch, flag):
+    opened = []
+    monkeypatch.setattr(entry, "run_tui", lambda *a, **k: opened.append(1) or 0)
     monkeypatch.setattr(entry.sys.stdout, "isatty", lambda: True)
-    entry.main(["https://e.com/a.iso", "--no-preview"])
-    assert attached == []
+    assert entry.main([flag, "https://e.com/a.iso"]) == 0
+    assert opened == []
+    assert wired["urls"] == ["https://e.com/a.iso"]
+
+
+def test_detach_without_urls_is_refused(capsys):
+    assert entry.main(["-d"]) == 1
+    assert "requires at least one URL" in capsys.readouterr().err
 
 
 def test_a_bare_url_still_works(wired):

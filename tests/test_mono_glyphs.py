@@ -14,7 +14,6 @@ from firelink import cli, config, settings, theme, watch
 from firelink.tui.completed import render_entry
 from firelink.tui.settings import CategoriesScreen, FormScreen, HeadersScreen, ProxyScreen
 from firelink.tui.table import render_row, row_from_status
-from firelink.tui.ytflow import summarise as yt_summarise
 
 
 def wide(text: str) -> list[str]:
@@ -162,16 +161,6 @@ def test_the_clipboard_watcher_has_no_wide_glyphs(mono_cfg, capsys):
     watch.poll_once("https://e.com/a.iso", deque(maxlen=20), mono_cfg, client)
     out = capsys.readouterr().out
     assert not wide(out), out
-
-
-def test_the_youtube_summary_has_no_wide_glyphs(mono_cfg):
-    jobs = [
-        {"status": "complete", "file": "/tmp/clip.mp4", "done": 10, "url": "u"},
-        {"status": "error", "file": "", "error": "boom", "url": "u"},
-        {"status": "active", "file": "", "url": "u"},
-    ]
-    for line in yt_summarise(jobs, icons=False):
-        assert not wide(line), line
 
 
 async def test_the_settings_screens_have_no_wide_glyphs(mono_cfg):

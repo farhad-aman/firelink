@@ -108,6 +108,8 @@ def catch_youtube(
     cfg: Config,
     headers: list[str] | tuple[str, ...] = (),
     state: Path | None = None,
+    explicit_dir: Path | None = None,
+    proxy: bool = False,
 ) -> bool:
     """aria2 cannot resolve a watch page into streams — left to it, a caught
     media link is saved as the HTML of the page."""
@@ -123,12 +125,17 @@ def catch_youtube(
         print(f"  {_g('⚠', cfg)}  skipped  {url}  — {ytjob.FFMPEG_ADVICE}")
         return False
 
+    target_dir = explicit_dir if explicit_dir is not None else routing.video_destination(cfg)
+    if not ensure_writable(target_dir):
+        print(f"  {_g('⚠', cfg)}  skipped  {url}  — cannot write to {target_dir}")
+        return False
+
     category = cfg.categories.get("video") or routing.OTHER
     job = ytjob.new_job(
         url,
-        routing.video_destination(cfg),
+        target_dir,
         youtube.DEFAULTS,
-        cfg.proxy if routing.through_proxy(url, cfg) else "",
+        cfg.proxy if routing.through_proxy(url, cfg, forced=proxy) else "",
         youtube.cookies_for(url, cfg.cookies_from),
         headers=headers,
     )

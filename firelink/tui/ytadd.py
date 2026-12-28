@@ -47,6 +47,8 @@ class YouTubeAdder:
         shared: bool = False,
         can_burn: bool | None = None,
         progress=None,
+        explicit_dir: Path | None = None,
+        headers: list[str] | tuple[str, ...] = (),
     ):
         self.host = host
         self.cfg = cfg
@@ -60,6 +62,8 @@ class YouTubeAdder:
         self._remaining_urls: list[str] = []
         self._remaining_collections: list[str] = []
         self.proxy = proxy
+        self.explicit_dir = explicit_dir
+        self.headers = tuple(headers)
         self.state = state or STATE_DIR
         self.queued: list[dict] = []
         self.skipped: list[dict] = []
@@ -255,10 +259,11 @@ class YouTubeAdder:
     def _job_for(self, url: str, where):
         return ytjob.new_job(
             url,
-            Path(where or routing.video_destination(self.cfg)),
+            Path(where or self.explicit_dir or routing.video_destination(self.cfg)),
             self._choices,
             self.cfg.proxy if routing.through_proxy(url, self.cfg, self.proxy) else "",
             youtube.cookies_for(url, self.cfg.cookies_from),
+            headers=self.headers,
         )
 
     def _ask_where(self, index: int, choices) -> None:
@@ -266,11 +271,7 @@ class YouTubeAdder:
         category = self.cfg.categories.get("video") or routing.OTHER
         default_dir = routing.video_destination(self.cfg)
 
-        def picked(where):
-            if isinstance(where, CancelAll):
-                self.cancelled = True
-                self._done()
-                return
+        def finish(where) -> None:
             self._where = where
             job = ytjob.new_job(
                 url,
@@ -278,12 +279,24 @@ class YouTubeAdder:
                 choices,
                 self.cfg.proxy if routing.through_proxy(url, self.cfg, self.proxy) else "",
                 youtube.cookies_for(url, self.cfg.cookies_from),
+                headers=self.headers,
             )
             if self.shared:
                 job["title"] = self.titles.get(url, "")
                 self._queue(index, job)
                 return
             self.host.run_worker(self._settle(index, job), exclusive=False)
+
+        if self.explicit_dir is not None:
+            finish(self.explicit_dir)
+            return
+
+        def picked(where):
+            if isinstance(where, CancelAll):
+                self.cancelled = True
+                self._done()
+                return
+            finish(where)
 
         self.host.push_screen(
             PickerScreen(

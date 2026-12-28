@@ -177,26 +177,33 @@ def test_failed_download_records_an_error_row(env, fileserver):
     )
 
 
-async def test_preview_exits_when_a_real_download_finishes(env, fileserver):
+async def test_unified_app_downloads_initial_url_to_completion(env, fileserver):
     import asyncio
 
-    from firelink.tui.preview import PreviewApp
+    from firelink.tui.app import FirelinkApp, InitialAdd
 
     cfg, state = env
     client = daemon.ensure_running(cfg, state)
-    gid = queue(cfg, client, f"{fileserver}/sample.iso", "sample.iso")
+    url = f"{fileserver}/sample.iso"
+    target = cfg.categories["iso"].dir / "sample.iso"
 
-    app = PreviewApp(cfg, client, [gid])
+    app = FirelinkApp(cfg, client, initial=InitialAdd((url,)))
     async with app.run_test() as pilot:
+        seen_in_table = False
         for _ in range(300):
             await app.refresh_data()
-            if not app.is_running:
+            if any(r.name == "sample.iso" for r in app.rows_raw):
+                seen_in_table = True
+            if target.exists() and target.stat().st_size == len(PAYLOAD):
                 break
             await asyncio.sleep(0.1)
+        assert app.is_running
 
-    target = cfg.categories["iso"].dir / "sample.iso"
     assert target.exists() and target.stat().st_size == len(PAYLOAD)
-    assert app.results and app.results[0]["status"] == "complete"
+    assert seen_in_table or wait_for(
+        lambda: any(r.get("name") == "sample.iso" for r in history.tail(state / "history.jsonl", 10)),
+        timeout=15,
+    )
 
 
 def test_rpc_is_never_exposed_beyond_loopback(env):
