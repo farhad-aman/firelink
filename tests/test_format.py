@@ -6,6 +6,7 @@ from firelink.format import (
     human_bytes,
     human_duration,
     human_speed,
+    ellipsize,
     progress_bar,
     sparkline,
 )
@@ -80,21 +81,21 @@ def test_sparkline_zero_width_is_empty():
 
 
 def test_progress_bar_full_is_all_solid():
-    assert progress_bar(100.0, 10) == "█" * 10
+    assert progress_bar(100.0, 10) == "━" * 10
 
 
 def test_progress_bar_empty_has_no_solid_and_no_comet():
-    assert progress_bar(0.0, 10) == "░" * 10
+    assert progress_bar(0.0, 10) == "─" * 10
 
 
-def test_progress_bar_has_comet_tail_after_body():
+def test_progress_bar_has_leading_cap():
     bar = progress_bar(50.0, 10)
-    assert bar == "█████▓▒░░░"
+    assert bar == "━━━━━╸────"
     assert len(bar) == 10
 
 
-def test_progress_bar_comet_truncates_near_the_end():
-    assert progress_bar(90.0, 10) == "█████████▓"
+def test_progress_bar_cap_near_the_end():
+    assert progress_bar(90.0, 10) == "━━━━━━━━━╸"
 
 
 @pytest.mark.parametrize("width", range(4, 41))
@@ -104,8 +105,18 @@ def test_progress_bar_always_exact_width(width, pct):
 
 
 def test_progress_bar_clamps_out_of_range():
-    assert progress_bar(150.0, 5) == "█" * 5
-    assert progress_bar(-10.0, 5) == "░" * 5
+    assert progress_bar(150.0, 5) == "━" * 5
+    assert progress_bar(-10.0, 5) == "─" * 5
+
+
+def test_ellipsize_preserves_short_extension_and_handles_narrow():
+    assert ellipsize("short.mkv", 20) == "short.mkv"
+    out = ellipsize("Monster.S01E01.1080p.WEB-DL.x265.ZarFilm.mkv", 24)
+    assert out.endswith("….mkv")
+    assert len(out) <= 24
+    plain = ellipsize("abcdefghijklmnopqrstuvwxyz", 10)
+    assert plain.endswith("…") and len(plain) == 10
+    assert ellipsize("abcdef", 1) == "a"
 
 
 def test_spinner_has_ten_frames():

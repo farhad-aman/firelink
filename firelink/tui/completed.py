@@ -4,7 +4,7 @@ from pathlib import Path
 from textual.widgets import Static
 
 from .. import clock
-from ..format import fit, human_bytes
+from ..format import ellipsize, human_bytes, pad
 from ..theme import Theme, glyph
 from .table import escape
 
@@ -24,23 +24,30 @@ def render_entry(
     exists: bool | None = None,
     width: int = 100,
 ) -> str:
+    row_w = min(width, 140)
     ok = record.get("status") == "ok"
-    mark = glyph("✅" if ok else "❌", theme.icons)
+    mark = ("✓" if ok else "✕") if theme.icons else ("[ok]" if ok else "[fail]")
     marker = "▌" if selected else " "
     raw_name = record.get("name", "") or "(unnamed)"
-    name_width = max(16, min(44, width - 38))
-    name = escape(fit(raw_name, name_width))
     size = human_bytes(int(record.get("bytes", 0) or 0))
     category = record.get("category", "")
     when = clock.stamp(record.get("ts"), now).ljust(clock.CELL)
     present = _exists(record) if exists is None else exists
     missing = "" if present else "  (file gone)"
     via = f'  {glyph("🌐", theme.icons)}' if record.get("proxy") else ""
-    line = f"{marker} {mark}  {name} {size:>10}  {category:<9} {when}{missing}{via}".rstrip()
+    tail_len = 1 + 1 + len(mark) + 2 + 1 + 10 + 2 + 9 + 1 + clock.CELL + len(missing) + (4 if record.get("proxy") else 0)
+    name_width = max(16, row_w - tail_len)
+    name = escape(pad(ellipsize(raw_name, name_width), name_width))
     if theme.mono:
-        return line
+        return f"{marker} {mark}  {name} {size:>10}  {category:<9} {when}{missing}{via}".rstrip()
     color = theme.ok if ok else theme.danger
-    return f"[{color}]{line}[/]" if selected else f"[{theme.dim}]{line}[/]"
+    marker_s = f"[{theme.accent}]{marker}[/]" if selected else marker
+    mark_s = f"[{color}]{mark}[/]"
+    name_s = f"[bold]{name}[/]" if selected else f"[{theme.dim}]{name}[/]"
+    meta_s = f"[{theme.dim}]{size:>10}  {category:<9} {when}[/]"
+    missing_s = f"[{theme.warn}]{missing}[/]" if missing else ""
+    via_s = f"[{theme.dim}]{via}[/]" if via else ""
+    return f"{marker_s} {mark_s}  {name_s} {meta_s}{missing_s}{via_s}"
 
 
 def _exists(record: dict) -> bool:

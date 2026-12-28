@@ -10,6 +10,7 @@ from ..config import Category, Config
 from ..format import (
     SPINNER,
     cells,
+    ellipsize,
     fit,
     human_bytes,
     human_duration,
@@ -143,10 +144,12 @@ def row_from_job(job: dict, cfg: Config) -> Row:
 ICON_CELL = 2
 NAME_CELL = 44
 SIZE_CELL = 20
+FOLDER_CELL = 8
 STATE_CELL = 15
 SPARK_CELL = 8
 ETA_CELL = 11
-ADDED_CELL = clock.CELL + 2
+ADDED_CELL = clock.CELL
+MAX_ROW_WIDTH = 140
 
 
 def columns_for_width(width: int) -> set[str]:
@@ -163,7 +166,7 @@ def columns_for_width(width: int) -> set[str]:
 
 
 def bar_width_for(width: int) -> int:
-    return max(4, min(26, (width - 46) // 2 + 8))
+    return max(4, min(30, (width - 42) // 2 + 8))
 
 
 def _paint(text: str, color: str, theme: Theme) -> str:
@@ -179,14 +182,20 @@ def _gradient_bar(row: Row, theme: Theme, width: int) -> str:
     plain = progress_bar(row.pct, width)
     if theme.mono:
         return plain
-    return "".join(
-        f"[{ramp_color(theme, i / max(width - 1, 1))}]{ch}[/]" for i, ch in enumerate(plain)
-    )
+    out = []
+    for i, ch in enumerate(plain):
+        if ch == "─":
+            out.append(f"[{theme.dim}]{ch}[/]")
+        elif row.status == "error":
+            out.append(f"[{theme.danger}]{ch}[/]")
+        else:
+            out.append(f"[{ramp_color(theme, i / max(width - 1, 1))}]{ch}[/]")
+    return "".join(out)
 
 
 def _state_cell(row: Row, theme: Theme, frame: int, max_width: int = 0) -> str:
     if row.status == "error":
-        mark = glyph("❌", theme.icons)
+        mark = "✕" if theme.icons else "[fail]"
         full_suffix = " — press r to retry"
         detail = row.error or "failed"
         if max_width > 0:
@@ -203,7 +212,8 @@ def _state_cell(row: Row, theme: Theme, frame: int, max_width: int = 0) -> str:
     if row.status in ("waiting", "queued"):
         return _paint(f"{SPINNER[frame % len(SPINNER)]}  queued", theme.dim, theme)
     if row.status == "complete":
-        return _paint(f'{glyph("✅", theme.icons)} done', theme.ok, theme)
+        done_mark = "✓" if theme.icons else "[ok]"
+        return _paint(f"{done_mark} done", theme.ok, theme)
     return _paint(f'{glyph("🚀", theme.icons)} {human_speed(row.speed)}', theme.accent, theme)
 
 
@@ -216,7 +226,8 @@ def render_row(
     expanded: bool = False,
     marked: bool = False,
 ) -> list[str]:
-    columns = columns_for_width(width)
+    row_w = min(width, MAX_ROW_WIDTH)
+    columns = columns_for_width(row_w)
     if selected:
         marker = _paint("▌", row.category.hue, theme)
     elif marked:
@@ -232,32 +243,47 @@ def render_row(
         name = f"{'*' if theme.mono else '●'} {name}"
     if row.proxied:
         name = f'{name} {glyph("🌐", theme.icons)}'
-    name_width = max(16, min(NAME_CELL, width - SIZE_CELL - ICON_CELL - 6))
-    # Padded on display width, not codepoints: one emoji or fullwidth
-    # character in a name would otherwise pull every later column left.
-    label = escape(fit(name, name_width))
 
-    head = f"{marker} {icon} {label} {rpad(sizes, SIZE_CELL)}"
+    show_folder = "folder" in columns
+    folder_text = rpad(row.category.name.upper(), FOLDER_CELL) if show_folder else ""
+    folder_w = (2 + cells(folder_text)) if show_folder else 0
+    sizes_w = max(cells(sizes), SIZE_CELL)
+    right_w = sizes_w + folder_w
+    name_width = max(16, row_w - 5 - right_w - 2)
+    label = escape(pad(ellipsize(name, name_width), name_width))
+    label_styled = label if (theme.mono or not selected) else f"[bold]{label}[/]"
+    sizes_styled = _paint(rpad(sizes, sizes_w), theme.dim, theme)
+    folder_part = f"  {_paint(folder_text, row.category.hue, theme)}" if show_folder else ""
+    head = f"{marker} {icon} {label_styled}  {sizes_styled}{folder_part}"
 
-    # Every cell keeps its column so the eye can run straight down a stack of
-    # rows: "done" and "8.1 MB/s" are different lengths, and left unpadded they
-    # shove the sparkline and the ETA around on every line.
-    bar_w = bar_width_for(width)
-    show_spark = "spark" in columns and row.status != "error"
-    show_eta = "eta" in columns and row.status != "error"
+    bar_w = bar_width_for(row_w)
+    is_active = row.status == "active"
+    show_spark = "spark" in columns and is_active and any(row.history)
+    show_eta = "eta" in columns and is_active
+    show_added = "added" in columns
+    added_plain = clock.stamp(row.started) if show_added else ""
+    added_w = cells(added_plain) if show_added else 0
+
+    pct_text = f"{row.pct:>4.0f}%"
+    if row.status == "error":
+        pct_styled = _paint(pct_text, theme.danger, theme)
+    elif row.status == "paused":
+        pct_styled = _paint(pct_text, theme.warn, theme)
+    elif row.pct >= 100.0 or row.status == "complete":
+        pct_styled = _paint(pct_text, theme.ok, theme)
+    else:
+        pct_styled = pct_text
+
     trailing = (
         (SPARK_CELL + 2 if show_spark else 0)
         + (ETA_CELL + 2 if show_eta else 0)
-        + (ADDED_CELL + 2 if "added" in columns else 0)
-        + (cells(row.category.name) + 2 if "folder" in columns else 0)
+        + (added_w + 2 if show_added else 0)
     )
-    prefix_w = bar_w + 15
-    state_budget = (
-        max(STATE_CELL, width - prefix_w - trailing) if row.status == "error" else 0
-    )
+    prefix_w = 5 + bar_w + 2 + 5 + 2
+    state_budget = max(STATE_CELL, row_w - prefix_w - trailing) if row.status == "error" else 0
     parts = [
-        f"{marker}     {_gradient_bar(row, theme, bar_w)}",
-        f"{row.pct:>4.0f}%",
+        f"{marker}    {_gradient_bar(row, theme, bar_w)}",
+        pct_styled,
         _cell(_state_cell(row, theme, frame, state_budget), STATE_CELL),
     ]
     if show_spark:
@@ -265,25 +291,26 @@ def render_row(
     if show_eta:
         eta = _paint(f'{glyph("⏱", theme.icons)} {human_duration(row.eta)}', theme.dim, theme)
         parts.append(_cell(eta, ETA_CELL))
-    if "added" in columns:
-        added = _paint(f'{glyph("📅", theme.icons)} {clock.stamp(row.started)}', theme.dim, theme)
-        parts.append(_cell(added, ADDED_CELL))
-    if "folder" in columns:
-        parts.append(_paint(row.category.name.upper(), row.category.hue, theme))
-    body = "  ".join(parts)
+    left_body = "  ".join(parts)
+    if show_added:
+        left_w = cells(_MARKUP.sub("", left_body))
+        flex = " " * max(2, row_w - left_w - added_w)
+        body = f"{left_body}{flex}{_paint(added_plain, theme.dim, theme)}"
+    else:
+        body = left_body
 
     lines = [head, body]
     if selected and expanded:
-        # Also carries the added time, which the columns drop on a narrow terminal.
         extra = f" · {escape(row.gid)}" if row.gid else ""
         if row.error:
             extra += f" · {escape(fit(row.error, 48).rstrip())}"
         elif row.url:
             extra += f" · {escape(fit(row.url, 48).rstrip())}"
-        lines.append(
-            f'{marker}     {glyph("📂", theme.icons)} {escape(str(row.path))} · '
+        detail = (
+            f'{glyph("📂", theme.icons)} {escape(str(row.path))} · '
             f"{row.conns} conns · added {clock.stamp(row.started)}{extra}"
         )
+        lines.append(f"{marker}    {_paint(detail, theme.dim, theme)}")
     return lines
 
 

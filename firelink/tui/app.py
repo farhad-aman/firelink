@@ -80,6 +80,24 @@ class InitialAdd:
     digest: str = ""
 
 
+def _friendly_rpc_error(exc: Exception) -> str:
+    if isinstance(exc, Aria2Unreachable):
+        return "daemon is not reachable"
+    if isinstance(exc, Aria2Error):
+        msg = (exc.message or "").strip()
+        low = msg.lower()
+        if "waiting queue" in low:
+            return "only queued or paused downloads can move"
+        if "cannot be paused" in low:
+            return "cannot pause right now"
+        if "cannot be unpaused" in low:
+            return "cannot resume right now"
+        if "not found" in low and "gid" in low:
+            return "download is no longer in the queue"
+        return msg or "request rejected by daemon"
+    return str(exc)
+
+
 class FirelinkApp(App):
     CSS = CSS
     BINDINGS = [
@@ -181,10 +199,13 @@ class FirelinkApp(App):
 
     def _repaint_hint(self) -> None:
         pairs = DONE_KEYS if self.showing_completed else HINT_KEYS
-        self.hint.update(render_hint(pairs, self.theme_data, self.size.width or 100))
+        width = max(10, (self.size.width or 100) - 4)
+        self.hint.update(render_hint(pairs, self.theme_data, width))
 
     def on_resize(self, _event) -> None:
         self._repaint_hint()
+        if self.status.stats is not None:
+            self.status._paint()
         if self.showing_completed:
             self.completed.refresh_view()
         else:
@@ -401,6 +422,7 @@ class FirelinkApp(App):
             # already-sorted list cannot recover queue order.
             self.table.set_rows(sort.apply_rows(self.rows_raw, order))
         self.status.set_sort(self.sort_badge())
+        self.status.set_tab("completed" if self.showing_completed else "active")
         self._repaint_search()
         self._scroll_to_cursor()
 
@@ -510,7 +532,10 @@ class FirelinkApp(App):
             self.disconnected = False
             elapsed = int(time.monotonic() - self.started)
             self.status.update_stats(
-                stats_from(stat, elapsed, jobs), self.sort_badge(), limit_label
+                stats_from(stat, elapsed, jobs, items),
+                self.sort_badge(),
+                limit_label,
+                tab="completed" if self.showing_completed else "active",
             )
             self._repaint_search()
             self._after_refresh(items)
@@ -729,7 +754,7 @@ class FirelinkApp(App):
         try:
             call()
         except (Aria2Error, Aria2Unreachable) as exc:
-            self.notify(f"{what}: {exc}", severity="warning")
+            self.notify(f"{what}: {_friendly_rpc_error(exc)}", severity="warning")
             return False
         return True
 
@@ -855,10 +880,19 @@ class FirelinkApp(App):
                 severity="warning",
             )
             return
-        self.rpc(
-            f"could not move {row.name}",
-            lambda: self.client.change_position(row.gid, offset, "POS_CUR"),
-        )
+        if row.status == "active":
+            self.notify("already downloading — only queued or paused downloads can move")
+            return
+        if row.status == "error":
+            self.notify("failed downloads aren't in the queue — press r to retry")
+            return
+        try:
+            self.client.change_position(row.gid, offset, "POS_CUR")
+        except (Aria2Error, Aria2Unreachable) as exc:
+            if isinstance(exc, Aria2Error) and "waiting queue" in (exc.message or "").lower():
+                self.notify("already downloading — only queued or paused downloads can move")
+            else:
+                self.notify(f"could not move: {_friendly_rpc_error(exc)}", severity="warning")
 
     def action_copy_url(self) -> None:
         self._copy(self._selected_url(), "URL")
@@ -1055,6 +1089,7 @@ class FirelinkApp(App):
         if self.showing_completed:
             self.completed.load(self.history_log, self.search_query, self.done_order)
         self.status.set_sort(self.sort_badge())
+        self.status.set_tab("completed" if self.showing_completed else "active")
         self._repaint_search()
         self.query_one("#body", VerticalScroll).scroll_to(y=0, animate=False)
         self._scroll_to_cursor()

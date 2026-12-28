@@ -263,6 +263,7 @@ async def test_j_refuses_to_reorder_while_sorted(cfg):
 
 async def test_j_reorders_again_once_back_in_queue_order(cfg):
     client = MixedClient()
+    client.active[0]["status"] = "waiting"
     app = FirelinkApp(cfg, client)
     async with app.run_test() as pilot:
         await pilot.pause()

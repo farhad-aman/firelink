@@ -127,6 +127,7 @@ async def test_down_then_space_targets_second_row(cfg):
 
 async def test_shift_j_moves_row_down_in_queue(cfg):
     client = FakeClient()
+    client.active[0]["status"] = "waiting"
     app = FirelinkApp(cfg, client)
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -136,6 +137,7 @@ async def test_shift_j_moves_row_down_in_queue(cfg):
 
 async def test_shift_k_moves_row_up_in_queue(cfg):
     client = FakeClient()
+    client.active[0]["status"] = "waiting"
     app = FirelinkApp(cfg, client)
     async with app.run_test() as pilot:
         await pilot.pause()

@@ -147,18 +147,96 @@ async def press_move(cfg, client, key):
 async def test_a_refused_move_does_not_bring_the_dashboard_down(sandbox_cfg):
     """A download that finishes between the poll and the keypress used to take
     the whole dashboard with it."""
-    await press_move(sandbox_cfg, RefusingClient(), "J")
+    client = RefusingClient()
+    client.active[0]["status"] = "waiting"
+    await press_move(sandbox_cfg, client, "J")
 
 
 async def test_a_lost_daemon_during_a_move_does_not_bring_it_down(sandbox_cfg):
-    await press_move(sandbox_cfg, LostClient(), "K")
+    client = LostClient()
+    client.active[0]["status"] = "waiting"
+    await press_move(sandbox_cfg, client, "K")
 
 
 async def test_a_move_that_works_is_still_sent(sandbox_cfg):
     client = FakeClient()
+    client.active[0]["status"] = "waiting"
     app = FirelinkApp(sandbox_cfg, client)
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("J")
         await pilot.pause()
     assert client.positions == [("g1", 1, "POS_CUR")]
+
+
+async def test_moving_an_active_download_shows_friendly_message(sandbox_cfg, monkeypatch):
+    client = FakeClient()
+    notes = []
+    app = FirelinkApp(sandbox_cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append((msg, kw.get("severity"))))
+        await pilot.press("J")
+        await pilot.pause()
+    assert client.positions == []
+    assert len(notes) == 1
+    msg, severity = notes[0]
+    assert "queued or paused" in msg
+    assert "GID" not in msg
+    assert "aria2 error" not in msg
+    assert severity != "warning"
+
+
+async def test_moving_an_error_download_hints_retry(sandbox_cfg, monkeypatch):
+    client = FakeClient()
+    client.active[0]["status"] = "error"
+    notes = []
+    app = FirelinkApp(sandbox_cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append((msg, kw.get("severity"))))
+        await pilot.press("J")
+        await pilot.pause()
+    assert client.positions == []
+    assert len(notes) == 1
+    assert "press r to retry" in notes[0][0]
+
+
+async def test_waiting_queue_race_shows_friendly_message(sandbox_cfg, monkeypatch):
+    class RaceClient(FakeClient):
+        def change_position(self, gid, pos, how):
+            raise Aria2Error(1, f"GID#{gid} not found in the waiting queue.")
+
+    client = RaceClient()
+    client.active[0]["status"] = "waiting"
+    notes = []
+    app = FirelinkApp(sandbox_cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append((msg, kw.get("severity"))))
+        await pilot.press("J")
+        await pilot.pause()
+    assert len(notes) == 1
+    assert "queued or paused" in notes[0][0]
+    assert "GID" not in notes[0][0]
+    assert "aria2 error" not in notes[0][0]
+
+
+async def test_missing_gid_move_error_shows_friendly_message(sandbox_cfg, monkeypatch):
+    class GoneClient(FakeClient):
+        def change_position(self, gid, pos, how):
+            raise Aria2Error(1, f"GID#{gid} is not found")
+
+    client = GoneClient()
+    client.active[0]["status"] = "waiting"
+    notes = []
+    app = FirelinkApp(sandbox_cfg, client)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append((msg, kw.get("severity"))))
+        await pilot.press("J")
+        await pilot.pause()
+    assert len(notes) == 1
+    assert "no longer in the queue" in notes[0][0]
+    assert "GID" not in notes[0][0]
+    assert "aria2 error" not in notes[0][0]

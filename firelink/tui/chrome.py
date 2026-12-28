@@ -31,7 +31,7 @@ def hint_pairs_for(pairs, width: int):
     """Drop from the right until it fits. The order the keys are declared in is
     the order worth keeping, so a narrow terminal loses `quit` before `add`."""
     kept = list(pairs)
-    while kept and cells("  " + "   ".join(f"{k} {v}" for k, v in kept)) > width:
+    while kept and cells("   ".join(f"{k} {v}" for k, v in kept)) > width:
         kept.pop()
     return kept
 
@@ -41,8 +41,8 @@ def render_hint(pairs, theme_data, width: int = 200) -> str:
     sentence, and every pair keeps the same gap."""
     kept = hint_pairs_for(pairs, width)
     if theme_data.mono:
-        return "  " + "   ".join(f"{key} {label}" for key, label in kept)
-    return "  " + "   ".join(
+        return "   ".join(f"{key} {label}" for key, label in kept)
+    return "   ".join(
         f"[{theme_data.accent}]{key}[/] [{theme_data.dim}]{label}[/]" for key, label in kept
     )
 
@@ -63,14 +63,35 @@ def css_variables(chosen) -> dict[str, str]:
 
 CSS = """
 Screen { layout: vertical; }
-StatusBar { height: 1; dock: top; padding: 0 1; }
-#body { height: 1fr; padding: 0 1; }
+StatusBar {
+    height: 2;
+    dock: top;
+    padding: 0 2;
+    background: $firelink-surface;
+    border-bottom: solid $firelink-quiet;
+    color: $firelink-text;
+}
+#body { height: 1fr; padding: 1 2 0 2; }
 /* One docked block, so a note appearing pushes the legend up rather than off
    the bottom of the screen. */
-#footer { dock: bottom; height: auto; }
-#hint { height: 1; padding: 0 1; color: $firelink-dim; }
-#search-note { height: 1; padding: 0 1; }
-#search-input { dock: bottom; height: 3; margin: 0 1; }
+#footer {
+    dock: bottom;
+    height: auto;
+    background: $firelink-surface;
+    border-top: solid $firelink-quiet;
+}
+#hint { height: 1; padding: 0 2; color: $firelink-dim; }
+#search-note { height: 1; padding: 0 2; }
+#search-input { dock: bottom; height: 3; margin: 0 2; }
+
+Toast {
+    background: $firelink-surface;
+    color: $firelink-text;
+    border: round $firelink-accent;
+    padding: 0 2;
+}
+Toast.-warning { border: round $firelink-warn; }
+Toast.-error { border: round $firelink-danger; }
 
 AddUrlModal, SpeedLimitModal, ConfirmModal, DeleteModal, PickerScreen, DuplicateModal,
 SettingsMenuScreen, FormScreen, ProxyScreen, HeadersScreen, ScheduleScreen, CategoriesScreen,
@@ -146,29 +167,29 @@ HINT_KEYS = (
     ("a", "add"),
     ("space", "pause"),
     ("d", "delete"),
-    ("J K", "move"),
-    ("l", "limit"),
+    ("tab", "done"),
+    ("/", "search"),
+    ("s", "settings"),
+    ("?", "help"),
     ("o", "open"),
     ("f", "finder"),
-    ("s", "settings"),
-    ("y", "copy url"),
-    ("/", "search"),
+    ("J K", "move"),
+    ("l", "limit"),
+    ("y", "copy"),
     ("S R", "sort"),
-    ("tab", "done"),
-    ("?", "help"),
     ("q", "quit"),
 )
 DONE_KEYS = (
+    ("enter", "details"),
     ("o", "open"),
     ("f", "finder"),
-    ("d", "delete"),
-    ("↑↓", "move"),
     ("r", "again"),
-    ("y", "copy url"),
-    ("/", "search"),
-    ("S R", "sort"),
+    ("d", "delete"),
     ("tab", "active"),
+    ("/", "search"),
     ("?", "help"),
+    ("y", "copy"),
+    ("S R", "sort"),
     ("q", "quit"),
 )
 HINT = "  ".join(f"{k} {v}" for k, v in HINT_KEYS)

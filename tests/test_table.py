@@ -410,3 +410,46 @@ def test_animate_skips_when_empty_or_no_waiting_rows(monkeypatch):
     table.rows.append(type("R", (), {"status": "waiting"})())
     table.animate()
     assert drawn == [1]
+
+
+def test_paused_and_queued_rows_hide_sparkline_and_eta(cfg, th):
+    for st in ("paused", "waiting"):
+        row = row_from_status(status(status=st, downloadSpeed="0"), cfg)
+        row.history = [0, 0, 0, 0]
+        lines = render_row(row, th, 120, selected=False, frame=0)
+        assert "▁" not in lines[1]
+        assert "⏱" not in lines[1]
+
+
+def test_line_two_bar_aligns_under_filename_and_preserves_extension(cfg, th):
+    import re
+    from firelink.format import cells
+
+    markup = re.compile(r"\[[^]]*\]")
+    long_name = "Monster.S01E01.1080p.WEB-DL.x265.10bit.ZarFilm.mkv"
+    row = row_from_status(status(files=[{"path": f"/tmp/{long_name}", "uris": []}]), cfg)
+    wide = render_row(row, th, 110, selected=True, frame=0)
+    plain_head = markup.sub("", wide[0])
+    plain_body = markup.sub("", wide[1])
+    assert long_name in plain_head
+    assert cells(plain_head[: plain_head.index("Monster")]) == cells(plain_body[: plain_body.index("━")])
+    assert cells(plain_head) <= 110
+    assert cells(plain_body) <= 110
+
+    narrow = render_row(row, th, 60, selected=True, frame=0)
+    assert ".mkv" in markup.sub("", narrow[0])
+    assert "…" in markup.sub("", narrow[0])
+    assert cells(markup.sub("", narrow[0])) <= 60
+    assert cells(markup.sub("", narrow[1])) <= 60
+
+
+@pytest.mark.parametrize("width", [60, 80, 100, 120])
+def test_render_row_never_overflows_width(cfg, th, width):
+    import re
+    from firelink.format import cells
+
+    markup = re.compile(r"\[[^]]*\]")
+    row = row_from_status(status(started=1700000000), cfg)
+    row.history = [100, 200, 300]
+    for line in render_row(row, th, width, selected=True, frame=0):
+        assert cells(markup.sub("", line)) <= width

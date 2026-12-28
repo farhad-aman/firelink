@@ -145,7 +145,7 @@ def test_a_wide_bar_keeps_the_words(th):
 
 def test_the_elapsed_time_goes_before_the_counters_do(th):
     """Which is still running matters more than how long firelink has been open."""
-    out = render_status(stats_from(gstat(), 261), [], th, 44)
+    out = render_status(stats_from(gstat(), 261), [], th, 40)
     assert "3" in out
     assert "4m 21s" not in out
 
@@ -187,3 +187,20 @@ def test_stats_from_includes_youtube_jobs():
     assert st.speed == 600
     assert st.active == 3
     assert st.waiting == 3
+    assert st.paused == 1
+
+
+def test_stats_from_distinguishes_paused_from_waiting():
+    items = [{"status": "paused"}, {"status": "waiting"}]
+    st = stats_from(gstat(numActive="0", numWaiting="2"), 10, (), items)
+    assert st.waiting == 1
+    assert st.paused == 1
+
+
+@pytest.mark.parametrize("width", [120, 100, 80, 64, 48, 32, 24])
+def test_render_status_with_tab_never_overflows(th, width):
+    st = stats_from(gstat(), 261, (), [{"status": "paused"}])
+    out = render_status(st, [1, 2, 3], th, width, "queue", "cap 2M", tab="active")
+    assert plain(out) <= width
+    mono = render_status(st, [1, 2, 3], theme.THEMES["mono"], width, "queue", "cap 2M", tab="completed")
+    assert plain(mono) <= width

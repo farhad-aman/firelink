@@ -62,7 +62,9 @@ async def test_resume_all_survives_a_refusal(cfg, tmp_path, monkeypatch):
 
 
 async def test_reorder_survives_a_refusal(cfg, tmp_path, monkeypatch):
-    await survives(cfg, refusing(GONE, "change_position"), "J", tmp_path, monkeypatch)
+    client = refusing(GONE, "change_position")
+    client.active[0]["status"] = "waiting"
+    await survives(cfg, client, "J", tmp_path, monkeypatch)
 
 
 async def test_pause_all_reports_once_however_many_rows_refuse(cfg, tmp_path, monkeypatch):

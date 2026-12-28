@@ -74,7 +74,7 @@ def test_render_entry_does_not_flag_an_existing_file(th, tmp_path):
 
 
 def test_render_entry_uses_cross_for_errors(th):
-    assert "❌" in render_entry(record(status="error"), th, False, int(time.time()))
+    assert "✕" in render_entry(record(status="error"), th, False, int(time.time()))
 
 
 def test_render_entry_mono_has_no_markup():

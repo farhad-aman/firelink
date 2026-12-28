@@ -49,6 +49,17 @@ def trim(text: str, width: int) -> str:
 def fit(text: str, width: int) -> str:
     return pad(trim(text, width), width)
 
+
+def ellipsize(text: str, width: int) -> str:
+    if cells(text) <= width:
+        return text
+    if width <= 1:
+        return trim(text, width)
+    stem, dot, ext = text.rpartition(".")
+    if dot == "." and stem and 1 <= len(ext) <= 6 and ext.isascii() and cells(ext) + 3 < width:
+        return trim(stem, width - cells(ext) - 2) + "…" + "." + ext
+    return trim(text, width - 1) + "…"
+
 _UNITS = ("B", "KB", "MB", "GB", "TB", "PB")
 
 
@@ -103,8 +114,7 @@ def progress_bar(pct: float, width: int) -> str:
     ratio = min(max(pct, 0.0), 100.0) / 100.0
     body = int(ratio * width)
     if body >= width:
-        return "█" * width
+        return "━" * width
     if body <= 0:
-        return "░" * width
-    comet = "▓▒░"[: width - body]
-    return "█" * body + comet + "░" * (width - body - len(comet))
+        return "─" * width
+    return "━" * body + "╸" + "─" * (width - body - 1)
