@@ -5,7 +5,12 @@ SHIM  := $(HOME)/.local/bin/firelink
 LEGACY_VENV := $(HOME)/.local/share/dl
 LEGACY_SHIM := $(HOME)/.local/bin/dl
 
-.PHONY: install test uninstall
+DEV_VENV := $(CURDIR)/.venv
+DEV_PY   := $(DEV_VENV)/bin/python
+DEV_SHIM := $(HOME)/.local/bin/firelink-dev
+DEV_PYTHON ?= $(shell command -v python3.13 || command -v python3)
+
+.PHONY: install test uninstall dev dev-uninstall
 
 install: $(PY)
 	$(PY) -m pip install -q --upgrade -e . "yt-dlp[default]"
@@ -22,6 +27,20 @@ $(PY):
 test: $(PY)
 	$(PY) -m pip install -q -e ".[dev]"
 	$(PY) -m pytest
+
+dev: $(DEV_PY)
+	$(DEV_PY) -m pip install -q -e ".[dev]"
+	@mkdir -p $(dir $(DEV_SHIM))
+	@printf '#!/bin/sh\nexec %s -P -m firelink "$$@"\n' "$(DEV_PY)" > $(DEV_SHIM)
+	@chmod 755 $(DEV_SHIM)
+	@echo "installed dev shim: $(DEV_SHIM) (edits take effect immediately)"
+
+$(DEV_PY):
+	$(DEV_PYTHON) -m venv $(DEV_VENV)
+	$(DEV_VENV)/bin/pip install -q --upgrade pip
+
+dev-uninstall:
+	rm -rf $(DEV_VENV) $(DEV_SHIM)
 
 uninstall:
 	-[ -x "$(PY)" ] && $(PY) -m firelink browser uninstall >/dev/null 2>&1 || true

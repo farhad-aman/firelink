@@ -55,6 +55,10 @@ Do not keep both installs. Homebrew's `bin` usually precedes `~/.local/bin` on
 PATH, so a tapped copy silently shadows the shim and edits appear to do
 nothing. `firelink --version` and `which firelink` say which one is answering.
 
+To keep Homebrew's `firelink` as your main command and test local edits side by
+side before releasing, run `make dev`. It creates an editable `.venv` inside the
+repo and installs `~/.local/bin/firelink-dev` (remove with `make dev-uninstall`).
+
 ## Usage
 
 ```
