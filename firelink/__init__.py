@@ -3,4 +3,4 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     __version__ = version("firelink")
 except PackageNotFoundError:
-    __version__ = "0.8.2"
+    __version__ = "0.8.3"

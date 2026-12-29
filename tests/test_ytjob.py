@@ -500,3 +500,39 @@ def test_delete_cleans_artifacts_and_releases_claim(tmp_path):
     assert not ytjob.headers_conf(tmp_path, job).exists()
     assert ytqueue.claims(tmp_path) == []
     assert ytjob.delete(tmp_path, "../yt-evil") is False
+
+
+def test_command_disables_human_readable_aria2_output(job, tmp_path):
+    from firelink import config
+
+    argv = ytjob.command(job, tmp_path)
+    assert "--human-readable=false" in argv[argv.index("--downloader-args") + 1]
+
+    argv_cfg = ytjob.command(job, tmp_path, cfg=config.defaults())
+    assert "--human-readable=false" in argv_cfg[argv_cfg.index("--downloader-args") + 1]
+
+
+def test_bytes_on_disk_uses_allocated_bytes_for_sparse_part_file(tmp_path):
+    dest = tmp_path / "d"
+    dest.mkdir()
+    part = dest / "video.f401.mp4.part"
+    with open(part, "wb") as fh:
+        fh.seek(100 * 1024 * 1024)
+        fh.write(b"x" * 4096)
+    (dest / "video.f401.mp4.part.aria2").write_bytes(b"ctrl")
+    measured = ytjob.bytes_on_disk(dest)
+    assert measured < 1024 * 1024
+
+
+def test_completed_bytes_and_has_active_part(tmp_path):
+    dest = tmp_path / "d"
+    dest.mkdir()
+    assert ytjob.has_active_part(dest) is False
+    assert ytjob.completed_bytes_on_disk(dest) == 0
+
+    (dest / "video.f401.mp4").write_bytes(b"a" * 300)
+    (dest / "video.f328.m4a.part").write_bytes(b"b" * 50)
+    (dest / "video.f328.m4a.part.aria2").write_bytes(b"c" * 999)
+
+    assert ytjob.has_active_part(dest) is True
+    assert ytjob.completed_bytes_on_disk(dest) == 300

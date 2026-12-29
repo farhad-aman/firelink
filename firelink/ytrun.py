@@ -46,8 +46,47 @@ def rate(samples: deque, done: int, now: float | None = None) -> int:
     return max(int((done - samples[0][1]) / span), 0)
 
 
-_UNITS = {"B": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
-_DL = re.compile(r"DL:\s*([0-9.]+)\s*([BKMG])i?B?", re.IGNORECASE)
+_UNITS = {"B": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+_DL = re.compile(r"DL:\s*([0-9.]+)\s*([BKMGT])i?B?", re.IGNORECASE)
+_ARIA_PROGRESS = re.compile(
+    r"\[#[0-9a-f]+\s+([0-9.]+)\s*([BKMGT])i?B?/([0-9.]+)\s*([BKMGT])i?B?",
+    re.IGNORECASE,
+)
+_STREAM_BOUNDARY = re.compile(r"(?m)^\[download\] (?:Destination:|100% of\b)")
+_POST_PROCESS = re.compile(
+    r"(?m)^\[(?:Merger|ExtractAudio|Fixup\w*|EmbedSubtitle|MoveFiles|VideoConvertor|Metadata)\]"
+)
+
+
+def _read_tail(log: Path, tail: int) -> str | None:
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(fh.tell() - tail, 0))
+            return fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _parse_size(amount: str, unit: str) -> int:
+    try:
+        return int(float(amount) * _UNITS[unit.upper()])
+    except (ValueError, KeyError):
+        return -1
+
+
+def _after_last_boundary(text: str) -> str:
+    last_end = 0
+    for pattern in (_STREAM_BOUNDARY, _POST_PROCESS):
+        for match in pattern.finditer(text):
+            last_end = max(last_end, match.end())
+    return text[last_end:]
+
+
+def _is_post_processing(text: str) -> bool:
+    last_stream = max((m.start() for m in _STREAM_BOUNDARY.finditer(text)), default=-1)
+    last_post = max((m.start() for m in _POST_PROCESS.finditer(text)), default=-1)
+    return last_post > last_stream
 
 
 def reported_speed(log: Path, tail: int = 4000) -> int:
@@ -56,21 +95,31 @@ def reported_speed(log: Path, tail: int = 4000) -> int:
     Deriving it from file growth reads as bursts, because aria2 flushes to disk
     in chunks rather than continuously.
     """
-    try:
-        with open(log, "rb") as fh:
-            fh.seek(0, 2)
-            fh.seek(max(fh.tell() - tail, 0))
-            text = fh.read().decode("utf-8", errors="replace")
-    except OSError:
+    text = _read_tail(log, tail)
+    if text is None:
         return -1
-    found = _DL.findall(text)
+    found = _DL.findall(_after_last_boundary(text))
     if not found:
         return -1
     amount, unit = found[-1]
-    try:
-        return int(float(amount) * _UNITS[unit.upper()])
-    except (ValueError, KeyError):
-        return -1
+    return _parse_size(amount, unit)
+
+
+def reported_progress(log: Path, tail: int = 16384) -> tuple[int, int, bool]:
+    text = _read_tail(log, tail)
+    if text is None:
+        return (-1, 0, False)
+    if _is_post_processing(text):
+        return (-1, 0, True)
+    found = _ARIA_PROGRESS.findall(_after_last_boundary(text))
+    if not found:
+        return (-1, 0, False)
+    done_amt, done_unit, total_amt, total_unit = found[-1]
+    done = _parse_size(done_amt, done_unit)
+    total = _parse_size(total_amt, total_unit)
+    if done < 0 or total < 0 or (done == 0 and total == 0):
+        return (-1, 0, False)
+    return (done, total, False)
 
 
 class ProbeFailed(Exception):
@@ -352,7 +401,6 @@ def _run(state: Path, job: dict, cfg) -> int:
         time.sleep(POLL)
         # Still here. A slot is held by being kept fresh, not by a pid.
         ytqueue.touch(state, job["id"])
-        done = ytjob.bytes_on_disk(scratch)
         try:
             current = ytjob.read(state / f"{job['id']}.json")
         except (OSError, json.JSONDecodeError):
@@ -365,13 +413,27 @@ def _run(state: Path, job: dict, cfg) -> int:
             _stop(proc)
             return 0
         job.update(current)
+        stream_done, stream_total, merging = reported_progress(log)
         measured = reported_speed(log)
-        _update(
-            state,
-            job,
-            done=done,
-            speed=measured if measured >= 0 else rate(samples, done),
-        )
+        if merging:
+            done = job.get("total") or job.get("done", 0)
+            total = job.get("total", 0)
+            speed = 0
+        elif stream_done >= 0 and ytjob.has_active_part(scratch):
+            finished = ytjob.completed_bytes_on_disk(scratch)
+            done = finished + stream_done
+            observed = finished + stream_total if stream_total > 0 else 0
+            total = max(job.get("total", 0), observed, done)
+            speed = measured if measured >= 0 else rate(samples, done)
+        else:
+            done = ytjob.bytes_on_disk(scratch)
+            existing_total = job.get("total", 0)
+            total = max(existing_total, done) if existing_total else 0
+            speed = measured if measured >= 0 else rate(samples, done)
+        fields = {"done": done, "speed": speed}
+        if total > job.get("total", 0):
+            fields["total"] = total
+        _update(state, job, **fields)
 
     finalize(state, job, proc.returncode, cfg)
     return 0

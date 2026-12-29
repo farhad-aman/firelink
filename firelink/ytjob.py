@@ -166,13 +166,13 @@ def command(
     argv = [ytdlp.binary(), "--newline", "--no-colors", "--ignore-errors"]
     if cfg is None:
         argv += ["--downloader", "aria2c"]
-        argv += ["--downloader-args", "aria2c:-x16 -s16 -k1M --summary-interval=1"]
+        argv += ["--downloader-args", "aria2c:-x16 -s16 -k1M --summary-interval=1 --human-readable=false"]
     else:
         cap = rate_limit if rate_limit not in ("", "0") else cfg.limits.per_download
         if shutil.which("aria2c") is not None:
             aria_args = (
                 f"-x{cfg.limits.connections} -s{cfg.limits.splits} "
-                f"-k{cfg.limits.min_split} --summary-interval=1"
+                f"-k{cfg.limits.min_split} --summary-interval=1 --human-readable=false"
             )
             if cap not in ("", "0"):
                 aria_args += f" --max-download-limit={cap}"
@@ -262,7 +262,14 @@ def _size(path: Path) -> int:
         st = path.stat()
     except OSError:
         return 0
-    return st.st_size if stat.S_ISREG(st.st_mode) else 0
+    if not stat.S_ISREG(st.st_mode):
+        return 0
+    if path.name.endswith(".part") and hasattr(st, "st_blocks"):
+        if st.st_blocks > 0:
+            return min(st.st_size, st.st_blocks * 512)
+        if st.st_size > 4096 and path.with_name(f"{path.name}.aria2").exists():
+            return 0
+    return st.st_size
 
 
 def bytes_on_disk(directory: Path) -> int:
@@ -271,6 +278,18 @@ def bytes_on_disk(directory: Path) -> int:
     if not directory.is_dir():
         return 0
     return sum(_size(p) for p in directory.iterdir())
+
+
+def completed_bytes_on_disk(directory: Path) -> int:
+    if not directory.is_dir():
+        return 0
+    return sum(_size(p) for p in directory.iterdir() if not p.name.endswith(".part"))
+
+
+def has_active_part(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    return any(p.name.endswith(".part") for p in directory.iterdir())
 
 
 def clean_scratch(state: Path, job: dict) -> None:

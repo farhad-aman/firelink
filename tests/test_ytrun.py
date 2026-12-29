@@ -317,3 +317,132 @@ def test_finalize_clears_stored_headers(tmp_path, monkeypatch):
     ytrun.finalize(yard, job, 0, config.defaults())
     saved = ytjob.read(yard / f"{job['id']}.json")
     assert saved["headers"] == []
+
+
+def test_reported_progress_parses_exact_and_human_readable_lines(tmp_path):
+    log = tmp_path / "job.log"
+    log.write_text("[#ca34bd 2097152B/4194304B(50%) CN:16 DL:1718977B ETA:1s]\n")
+    assert ytrun.reported_progress(log) == (2097152, 4194304, False)
+    assert ytrun.reported_speed(log) == 1718977
+
+    log.write_text("[#b82ea9 490MiB/3.1GiB(15%) CN:16 DL:7.7MiB ETA:5m53s]\n")
+    assert ytrun.reported_progress(log) == (490 * 1024**2, int(3.1 * 1024**3), False)
+
+
+def test_reported_progress_ignores_initial_zero_line(tmp_path):
+    log = tmp_path / "job.log"
+    log.write_text("[#b82ea9 0B/0B CN:1 DL:0B]\n")
+    assert ytrun.reported_progress(log) == (-1, 0, False)
+
+
+def test_reported_progress_and_speed_reset_after_stream_boundary(tmp_path):
+    log = tmp_path / "job.log"
+    log.write_text(
+        "[#d60854 29MiB/29MiB(98%) CN:1 DL:2.9MiB]\n"
+        "[download] 100% of   29.51MiB in 00:00:12 at 2.45MiB/s\n"
+        "[download] Destination: /tmp/clip.f251.webm\n"
+    )
+    assert ytrun.reported_progress(log) == (-1, 0, False)
+    assert ytrun.reported_speed(log) == -1
+
+
+def test_reported_progress_detects_merger_and_clears_speed(tmp_path):
+    log = tmp_path / "job.log"
+    log.write_text(
+        "[#3bf515 17MiB/17MiB(99%) CN:1 DL:1.2MiB]\n"
+        "[download] 100% of   17.95MiB in 00:00:13 at 1.35MiB/s\n"
+        '[Merger] Merging formats into "/tmp/clip.mp4"\n'
+    )
+    assert ytrun.reported_progress(log) == (-1, 0, True)
+    assert ytrun.reported_speed(log) == -1
+
+
+def test_run_combines_completed_stream_with_aria2_log_progress(tmp_path, monkeypatch):
+    from firelink import config, youtube, ytjob
+
+    yard = tmp_path / "yt"
+    job = ytjob.new_job("https://youtu.be/x", tmp_path / "dest", youtube.DEFAULTS)
+    job["probed"] = True
+    ytjob.save(yard, job)
+
+    scratch = ytjob.scratch_dir(yard, job)
+    scratch.mkdir(parents=True)
+    (scratch / "clip.f401.mp4").write_bytes(b"v" * 1000)
+    part = scratch / "clip.f328.m4a.part"
+    with open(part, "wb") as fh:
+        fh.seek(10 * 1024 * 1024)
+        fh.write(b"a" * 4096)
+    (scratch / "clip.f328.m4a.part.aria2").write_bytes(b"ctrl")
+
+    log = yard / f"{job['id']}.log"
+    seen = {}
+
+    class TwoPollProc:
+        pid = 1
+        returncode = 0
+
+        def __init__(self):
+            self.calls = 0
+
+        def poll(self):
+            self.calls += 1
+            if self.calls == 1:
+                return None
+            seen["mid"] = ytjob.read(yard / f"{job['id']}.json")
+            return 0
+
+    def fake_popen(*a, **k):
+        log.write_text("[#abc123 200B/500B(40%) CN:4 DL:100B ETA:3s]\n")
+        return TwoPollProc()
+
+    monkeypatch.setattr(ytrun.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ytrun, "POLL", 0.0)
+    monkeypatch.setattr(ytrun, "finalize", lambda *a, **k: job)
+    ytrun._run(yard, dict(job), config.defaults())
+
+    assert seen["mid"]["done"] == 1200
+    assert seen["mid"]["total"] == 1500
+    assert seen["mid"]["speed"] == 100
+
+
+def test_run_holds_done_at_total_and_zeroes_speed_while_merging(tmp_path, monkeypatch):
+    from firelink import config, youtube, ytjob
+
+    yard = tmp_path / "yt"
+    job = ytjob.new_job("https://youtu.be/x", tmp_path / "dest", youtube.DEFAULTS)
+    job.update(probed=True, total=5000, done=4900, speed=999)
+    ytjob.save(yard, job)
+
+    log = yard / f"{job['id']}.log"
+    seen = {}
+
+    class TwoPollProc:
+        pid = 1
+        returncode = 0
+
+        def __init__(self):
+            self.calls = 0
+
+        def poll(self):
+            self.calls += 1
+            if self.calls == 1:
+                return None
+            seen["mid"] = ytjob.read(yard / f"{job['id']}.json")
+            return 0
+
+    def fake_popen(*a, **k):
+        log.write_text(
+            "[#abc123 4900B/5000B(98%) CN:1 DL:999B]\n"
+            "[download] 100% of 5000B in 00:00:05\n"
+            '[Merger] Merging formats into "/tmp/clip.mp4"\n'
+        )
+        return TwoPollProc()
+
+    monkeypatch.setattr(ytrun.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ytrun, "POLL", 0.0)
+    monkeypatch.setattr(ytrun, "finalize", lambda *a, **k: job)
+    ytrun._run(yard, dict(job), config.defaults())
+
+    assert seen["mid"]["done"] == 5000
+    assert seen["mid"]["total"] == 5000
+    assert seen["mid"]["speed"] == 0
