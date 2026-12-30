@@ -39,7 +39,7 @@ def test_build_record_captures_name_url_and_category(cfg):
     rec = hook.build_record(status(), "complete", cfg)
     assert rec["name"] == "a.iso"
     assert rec["url"] == "https://e.com/a.iso"
-    assert rec["category"] == "iso"
+    assert rec["category"] == "apps"
 
 
 def test_build_record_for_error_carries_message(cfg):
@@ -78,9 +78,10 @@ def test_build_record_avg_bps_is_zero_when_instant(cfg):
 def test_relocate_moves_file_when_category_changes(tmp_path, cfg):
     """The URL says .iso so aria2 landed it in ISO/, but the real filename is
     .mkv — the only case relocation exists for."""
-    cats = dict(cfg.categories)
-    cats["video"] = config.Category("video", tmp_path / "Movies", ("mkv",), "🎬", "#fff")
-    cats["iso"] = config.Category("iso", tmp_path / "ISO", ("iso",), "💿", "#fff")
+    cats = {
+        "video": config.Category("video", tmp_path / "Movies", ("mkv",), "🎬", "#fff"),
+        "iso": config.Category("iso", tmp_path / "ISO", ("iso",), "💿", "#fff"),
+    }
     routed = config.Config(cfg.general, cfg.limits, cats, {})
 
     landed = tmp_path / "ISO"
@@ -159,9 +160,10 @@ def test_drop_control_file_is_false_when_absent(tmp_path):
 
 def test_main_cleans_control_files_at_both_old_and_new_locations(tmp_path, cfg, monkeypatch):
     target_dir = tmp_path / "Movies"
-    cats = dict(cfg.categories)
-    cats["video"] = config.Category("video", target_dir, ("mkv",), "🎬", "#fff")
-    cats["iso"] = config.Category("iso", tmp_path / "ISO", ("iso",), "💿", "#fff")
+    cats = {
+        "video": config.Category("video", target_dir, ("mkv",), "🎬", "#fff"),
+        "iso": config.Category("iso", tmp_path / "ISO", ("iso",), "💿", "#fff"),
+    }
     routed = config.Config(cfg.general, cfg.limits, cats, {})
 
     src_dir = tmp_path / "ISO"

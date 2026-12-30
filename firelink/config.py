@@ -149,18 +149,14 @@ def _cat(name: str, directory: str, ext: list[str], icon: str, hue: str) -> Cate
 
 
 DEFAULT_CATEGORIES: dict[str, Category] = {
-    "video": _cat("video", "~/Movies/Downloads", ["mkv", "mp4", "avi", "mov", "webm", "m4v"], "🎬", "#c678dd"),
-    "iso": _cat("iso", "~/Downloads/ISO", ["iso", "img", "dmg", "vhd"], "💿", "#4aa3ff"),
+    "video": _cat("video", "~/Downloads/Videos", ["mkv", "mp4", "avi", "mov", "webm", "m4v"], "🎬", "#c678dd"),
+    "audio": _cat("audio", "~/Downloads/Music", ["mp3", "flac", "wav", "m4a", "ogg", "opus"], "🎵", "#f07eb0"),
+    "docs": _cat("docs", "~/Downloads/Documents", ["pdf", "epub", "docx", "xlsx", "pptx"], "📄", "#4ecdc4"),
     "archive": _cat("archive", "~/Downloads/Archives", ["zip", "tar", "gz", "bz2", "xz", "7z", "rar", "tgz"], "📦", "#e5a44b"),
-    "audio": _cat("audio", "~/Music/Downloads", ["mp3", "flac", "wav", "m4a", "ogg", "opus"], "🎵", "#f07eb0"),
-    "docs": _cat("docs", "~/Documents/Downloads", ["pdf", "epub", "docx", "xlsx", "pptx", "txt", "md"], "📄", "#4ecdc4"),
-    "apps": _cat("apps", "~/Downloads/Apps", ["pkg", "app", "deb", "rpm", "exe", "msi"], "⚙️", "#5ac26a"),
-    "models": _cat("models", "~/Downloads/Models", ["safetensors", "gguf", "ckpt", "pt", "pth", "bin"], "🧠", "#9b7bea"),
-    "code": _cat("code", "~/Downloads/Code", ["patch", "diff", "whl", "jar"], "💻", "#e58a3c"),
-    "torrents": _cat("torrents", "~/Downloads/Torrents", ["torrent"], "🧲", "#7f8fa6"),
+    "apps": _cat("apps", "~/Downloads/Apps", ["dmg", "pkg", "app", "iso", "img", "deb", "rpm", "exe", "msi"], "⚙️", "#5ac26a"),
 }
 
-DEFAULT_DOMAINS: dict[str, str] = {"huggingface.co": "models", "*.github.com": "code"}
+DEFAULT_DOMAINS: dict[str, str] = {}
 
 _DEFAULT_GENERAL = General(
     default_dir=_expand("~/Downloads"),
@@ -355,16 +351,22 @@ min_split    = "1M"
 # "07:00-01:00" = "2M"
 
 [categories.video]
-dir  = "~/Movies/Downloads"
+dir  = "~/Downloads/Videos"
 ext  = ["mkv", "mp4", "avi", "mov", "webm", "m4v"]
 icon = "🎬"
 hue  = "#c678dd"
 
-[categories.iso]
-dir  = "~/Downloads/ISO"
-ext  = ["iso", "img", "dmg", "vhd"]
-icon = "💿"
-hue  = "#4aa3ff"
+[categories.audio]
+dir  = "~/Downloads/Music"
+ext  = ["mp3", "flac", "wav", "m4a", "ogg", "opus"]
+icon = "🎵"
+hue  = "#f07eb0"
+
+[categories.docs]
+dir  = "~/Downloads/Documents"
+ext  = ["pdf", "epub", "docx", "xlsx", "pptx"]
+icon = "📄"
+hue  = "#4ecdc4"
 
 [categories.archive]
 dir  = "~/Downloads/Archives"
@@ -372,47 +374,16 @@ ext  = ["zip", "tar", "gz", "bz2", "xz", "7z", "rar", "tgz"]
 icon = "📦"
 hue  = "#e5a44b"
 
-[categories.audio]
-dir  = "~/Music/Downloads"
-ext  = ["mp3", "flac", "wav", "m4a", "ogg", "opus"]
-icon = "🎵"
-hue  = "#f07eb0"
-
-[categories.docs]
-dir  = "~/Documents/Downloads"
-ext  = ["pdf", "epub", "docx", "xlsx", "pptx", "txt", "md"]
-icon = "📄"
-hue  = "#4ecdc4"
-
 [categories.apps]
 dir  = "~/Downloads/Apps"
-ext  = ["pkg", "app", "deb", "rpm", "exe", "msi"]
+ext  = ["dmg", "pkg", "app", "iso", "img", "deb", "rpm", "exe", "msi"]
 icon = "⚙️"
 hue  = "#5ac26a"
 
-[categories.models]
-dir  = "~/Downloads/Models"
-ext  = ["safetensors", "gguf", "ckpt", "pt", "pth", "bin"]
-icon = "🧠"
-hue  = "#9b7bea"
-
-[categories.code]
-dir  = "~/Downloads/Code"
-ext  = ["patch", "diff", "whl", "jar"]
-icon = "💻"
-hue  = "#e58a3c"
-
-# Everything from a torrent or a magnet lands here, whatever it turns out to
-# hold. The .torrent itself is removed once the download it describes is done.
-[categories.torrents]
-dir  = "~/Downloads/Torrents"
-ext  = ["torrent"]
-icon = "🧲"
-hue  = "#7f8fa6"
-
-[domains]
-"huggingface.co" = "models"
-"*.github.com"   = "code"
+# Route specific hosts straight to a category (wins over extension).
+# [domains]
+# "huggingface.co" = "models"
+# "*.github.com"   = "apps"
 """
 
 

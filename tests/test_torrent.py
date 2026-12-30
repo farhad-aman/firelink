@@ -544,7 +544,7 @@ def test_a_magnet_goes_to_the_torrents_folder(sandbox_cfg):
     from firelink import routing
 
     where = routing.resolve(MAGNET, "", sandbox_cfg)
-    assert where.path == sandbox_cfg.categories["torrents"].dir
+    assert where.path == sandbox_cfg.general.default_dir
     assert where.category.name == "torrents"
 
 
@@ -552,7 +552,7 @@ def test_a_torrent_url_goes_to_the_torrents_folder(sandbox_cfg):
     from firelink import routing
 
     where = routing.resolve("https://e.com/thing.torrent", "", sandbox_cfg)
-    assert where.path == sandbox_cfg.categories["torrents"].dir
+    assert where.path == sandbox_cfg.general.default_dir
 
 
 def test_a_local_torrent_goes_to_the_torrents_folder(tmp_path, sandbox_cfg):
@@ -560,13 +560,13 @@ def test_a_local_torrent_goes_to_the_torrents_folder(tmp_path, sandbox_cfg):
 
     blob = tmp_path / "x.torrent"
     blob.write_bytes(b"d4:infoe")
-    assert routing.resolve(str(blob), "", sandbox_cfg).path == sandbox_cfg.categories["torrents"].dir
+    assert routing.resolve(str(blob), "", sandbox_cfg).path == sandbox_cfg.general.default_dir
 
 
 def test_a_plain_download_is_unaffected_by_any_of_this(sandbox_cfg):
     from firelink import routing
 
-    assert routing.resolve("https://e.com/a.iso", "", sandbox_cfg).category.name == "iso"
+    assert routing.resolve("https://e.com/a.iso", "", sandbox_cfg).category.name == "apps"
 
 
 def test_dash_d_still_beats_the_torrents_folder(tmp_path, sandbox_cfg):
@@ -585,20 +585,19 @@ def test_a_config_naming_a_torrents_category_uses_its_folder(tmp_path, sandbox_c
 
 
 def test_a_config_without_one_still_gets_a_torrents_folder(sandbox_cfg):
-    """Deleting a category is allowed, and a torrent still needs somewhere."""
+    """Deleting a category is allowed, and a torrent falls back to root."""
     from firelink import config, routing
 
     cats = {n: c for n, c in sandbox_cfg.categories.items() if n != "torrents"}
     cfg = config.replace(sandbox_cfg, categories=cats)
-    assert routing.torrent_destination(cfg).path == cfg.general.default_dir / "Torrents"
+    assert routing.torrent_destination(cfg).path == cfg.general.default_dir
 
 
-def test_the_defaults_carry_a_torrents_category():
-    from firelink import config
+def test_the_defaults_carry_no_torrents_category():
+    from firelink import config, routing
 
-    assert "torrents" in config.DEFAULT_CATEGORIES
-    assert config.DEFAULT_CATEGORIES["torrents"].dir.name == "Torrents"
-    assert "[categories.torrents]" in config.DEFAULT_TOML
+    assert "torrents" not in config.DEFAULT_CATEGORIES
+    assert routing.torrent_destination(config.defaults()).path == config.defaults().general.default_dir
 
 
 def test_a_finished_torrent_is_not_moved_out_of_the_torrents_folder(tmp_path, sandbox_cfg):
@@ -629,7 +628,7 @@ def test_a_finished_plain_download_still_moves(tmp_path, sandbox_cfg):
     # A URL with no filename in it routes to the default folder, which is
     # where this is; the real name is what sends it on to iso.
     final = hook.final_path(landed, cfg, "https://e.com/get?id=7", {})
-    assert final.parent == cfg.categories["iso"].dir
+    assert final.parent == cfg.categories["apps"].dir
 
 
 def test_a_torrent_row_is_labelled_a_torrent(sandbox_cfg):

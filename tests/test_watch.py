@@ -110,7 +110,7 @@ def test_a_url_already_on_disk_is_not_queued_again(cfg, capsys):
     """Nothing here can prompt, so the safe answer is to leave it alone and say
     so rather than silently write a second copy."""
     client = FakeClient()
-    target = cfg.categories["iso"].dir
+    target = cfg.categories["apps"].dir
     target.mkdir(parents=True, exist_ok=True)
     (target / "a.iso").write_bytes(b"already here")
 
@@ -121,7 +121,7 @@ def test_a_url_already_on_disk_is_not_queued_again(cfg, capsys):
 
 def test_a_url_already_downloading_is_not_queued_again(cfg):
     client = FakeClient()
-    client.active = [status(cfg.categories["iso"].dir / "a.iso", "https://e.com/a.iso")]
+    client.active = [status(cfg.categories["apps"].dir / "a.iso", "https://e.com/a.iso")]
     assert watch.poll_once("https://e.com/a.iso", deque(maxlen=20), cfg, client) is False
     assert client.added == []
 

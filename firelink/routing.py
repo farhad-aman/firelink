@@ -110,20 +110,19 @@ def _by_extension(filename: str, cfg: Config) -> Category | None:
 
 
 TORRENTS = "torrents"
-TORRENT_DIR = "Torrents"
 
 
 def torrent_destination(cfg: Config) -> Resolution:
     """Where anything from a torrent lands, whatever it turns out to hold.
 
     A magnet says nothing about its contents until the swarm answers, and by
-    then the download has a directory. Falls back to a folder beside the
-    others so deleting the category cannot leave a torrent with nowhere.
+    then the download has a directory. Falls back to the default folder so
+    torrents land in the root unless a torrents category is configured.
     """
     category = cfg.categories.get(TORRENTS)
     if category is not None:
         return Resolution(category.dir, category)
-    where = cfg.general.default_dir / TORRENT_DIR
+    where = cfg.general.default_dir
     return Resolution(where, Category(TORRENTS, where, ("torrent",), "🧲", "#7f8fa6"))
 
 

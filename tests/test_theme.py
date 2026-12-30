@@ -50,13 +50,13 @@ def test_mono_theme_is_marked_mono():
 
 def test_icon_for_emoji_theme_uses_category_icon(cfg):
     t = theme.THEMES["aurora"]
-    assert theme.icon_for(cfg.categories["iso"], t) == "💿"
+    assert theme.icon_for(cfg.categories["apps"], t) == "⚙️"
 
 
 def test_icon_for_mono_theme_uses_ascii_tag(cfg):
     t = theme.THEMES["mono"]
-    tag = theme.icon_for(cfg.categories["iso"], t)
-    assert tag == "IS"
+    tag = theme.icon_for(cfg.categories["apps"], t)
+    assert tag == "AP"
     assert len(tag) == 2
 
 

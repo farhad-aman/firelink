@@ -85,7 +85,7 @@ def test_candidates_include_other_categories(cfg):
     items = candidates("movie.mkv", Path("/movies"), cfg.categories["video"], cfg, [], Path("/cwd"))
     kinds = [c.kind for c in items]
     assert "category" in kinds
-    assert cfg.categories["iso"].dir in [c.path for c in items]
+    assert cfg.categories["apps"].dir in [c.path for c in items]
 
 
 def test_candidates_end_with_the_current_directory(cfg):
@@ -96,7 +96,7 @@ def test_candidates_end_with_the_current_directory(cfg):
 
 
 def test_candidates_never_repeat_a_path(cfg):
-    records = [rec("/movies/a.mkv"), rec(str(cfg.categories["iso"].dir / "b.iso"))]
+    records = [rec("/movies/a.mkv"), rec(str(cfg.categories["apps"].dir / "b.iso"))]
     items = candidates(
         "movie.mkv", Path("/movies"), cfg.categories["video"], cfg, records, Path("/movies")
     )

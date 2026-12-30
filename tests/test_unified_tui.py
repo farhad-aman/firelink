@@ -27,7 +27,7 @@ async def test_initial_direct_url_queues_without_picker_and_stays_open(sandbox_c
         assert app.is_running
     assert len(client.added) == 1
     assert client.added[0][0] == ["https://e.com/fresh.iso"]
-    assert client.added[0][1]["dir"] == str(sandbox_cfg.categories["iso"].dir)
+    assert client.added[0][1]["dir"] == str(sandbox_cfg.categories["apps"].dir)
 
 
 async def test_initial_direct_url_forwards_options(sandbox_cfg, tmp_path):
@@ -55,7 +55,7 @@ async def test_initial_direct_url_forwards_options(sandbox_cfg, tmp_path):
 
 
 async def test_initial_duplicate_opens_modal_over_dashboard(sandbox_cfg, tmp_path):
-    existing = sandbox_cfg.categories["iso"].dir / "dup.iso"
+    existing = sandbox_cfg.categories["apps"].dir / "dup.iso"
     existing.parent.mkdir(parents=True, exist_ok=True)
     existing.write_bytes(b"data")
     log = tmp_path / "state" / "history.jsonl"

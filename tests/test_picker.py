@@ -180,7 +180,7 @@ async def test_header_shows_filename_and_position(cfg, tmp_path):
     screen = PickerScreen(
         filename="ubuntu.iso",
         default_dir=tmp_path / "iso",
-        category=cfg.categories["iso"],
+        category=cfg.categories["apps"],
         cfg=cfg,
         records=[],
         index=1,
@@ -195,11 +195,12 @@ async def test_header_shows_filename_and_position(cfg, tmp_path):
 
 
 async def test_the_list_scrolls_so_the_cursor_stays_visible(cfg, tmp_path):
-    """With 8 built-in categories the window is full, so later candidates —
-    including the current directory — are only reachable if it scrolls."""
+    """When candidates exceed the visible window, later ones — including the
+    current directory — are only reachable if the list scrolls."""
     from firelink.tui.picker import MAX_ROWS
 
-    screen = make(cfg, tmp_path)
+    records = [{"path": str(tmp_path / f"recent-{i}" / "file.mkv")} for i in range(4)]
+    screen = make(cfg, tmp_path, records=records)
     app = Host(screen)
     async with app.run_test() as pilot:
         await pilot.pause()

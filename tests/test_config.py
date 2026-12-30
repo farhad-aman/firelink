@@ -119,8 +119,8 @@ def test_write_default_then_load_roundtrips(tmp_path):
     config.write_default(p)
     cfg = config.load(p)
     assert cfg.general.theme == "aurora"
-    assert cfg.categories["iso"].ext
-    assert cfg.domains["huggingface.co"] == "models"
+    assert set(cfg.categories) == {"video", "audio", "docs", "archive", "apps"}
+    assert cfg.domains == {}
 
 
 def test_paths_are_expanded(tmp_path):
@@ -250,12 +250,12 @@ def test_a_deleted_category_stays_deleted(tmp_path):
     path = tmp_path / "config.toml"
     config.write_default(path)
     text = path.read_text()
-    start = text.index("[categories.iso]")
+    start = text.index("[categories.docs]")
     end = text.index("[categories.archive]")
     path.write_text(text[:start] + text[end:])
 
     loaded = config.load(path)
-    assert "iso" not in loaded.categories
+    assert "docs" not in loaded.categories
     assert "video" in loaded.categories
 
 

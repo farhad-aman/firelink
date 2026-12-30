@@ -75,7 +75,7 @@ def test_the_object_carries_what_the_listing_cannot(cfg, capsys):
     row = emitted(capsys)[0]
     assert row["path"] == "/tmp/ISO/ubuntu.iso"
     assert row["url"] == "https://e.com/ubuntu.iso"
-    assert row["category"] == "iso"
+    assert row["category"] == "apps"
     assert row["connections"] == 8
 
 

@@ -63,7 +63,7 @@ class FakeClient:
 def test_add_options_carry_dir_and_limits(cfg):
     resolution = routing.resolve("https://e.com/a.iso", "a.iso", cfg)
     options = cli.add_options(cfg, resolution)
-    assert options["dir"] == str(cfg.categories["iso"].dir)
+    assert options["dir"] == str(cfg.categories["apps"].dir)
     assert options["max-connection-per-server"] == "16"
     assert options["split"] == "16"
     assert options["min-split-size"] == "1M"
@@ -204,7 +204,7 @@ def test_cmd_add_queues_each_url(cfg, capsys):
 def test_cmd_add_routes_by_extension(cfg):
     client = FakeClient()
     cli.cmd_add(["https://e.com/a.iso"], cfg, client, None)
-    assert client.added[0][1]["dir"] == str(cfg.categories["iso"].dir)
+    assert client.added[0][1]["dir"] == str(cfg.categories["apps"].dir)
 
 
 def test_cmd_add_honours_explicit_dir(cfg, tmp_path):
@@ -384,7 +384,7 @@ def test_cmd_add_uses_a_chosen_directory(cfg, tmp_path):
 def test_cmd_add_chosen_none_entry_falls_back_to_routing(cfg):
     client = FakeClient()
     cli.cmd_add(["https://e.com/a.iso"], cfg, client, None, chosen=[None])
-    assert client.added[0][1]["dir"] == str(cfg.categories["iso"].dir)
+    assert client.added[0][1]["dir"] == str(cfg.categories["apps"].dir)
 
 
 def test_cmd_add_chosen_applies_positionally(cfg, tmp_path):
@@ -400,7 +400,7 @@ def test_cmd_add_chosen_applies_positionally(cfg, tmp_path):
 def test_cmd_add_keeps_the_filetype_icon_for_a_chosen_directory(cfg, tmp_path, capsys):
     client = FakeClient()
     cli.cmd_add(["https://e.com/a.iso"], cfg, client, None, chosen=[tmp_path / "picked"])
-    assert "💿" in capsys.readouterr().out
+    assert "⚙️" in capsys.readouterr().out
 
 
 def test_cmd_add_chosen_wins_over_explicit_dir(cfg, tmp_path):
@@ -415,7 +415,7 @@ def test_cmd_add_without_chosen_is_unchanged(cfg):
     client = FakeClient()
     rc, gids = cli.cmd_add(["https://e.com/a.iso"], cfg, client, None)
     assert rc == 0
-    assert client.added[0][1]["dir"] == str(cfg.categories["iso"].dir)
+    assert client.added[0][1]["dir"] == str(cfg.categories["apps"].dir)
 
 
 def proxy_cfg(cfg, *domains):

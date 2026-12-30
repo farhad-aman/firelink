@@ -41,7 +41,7 @@ def test_row_from_status_converts_every_numeric_string(cfg):
 def test_row_from_status_picks_name_and_category(cfg):
     row = row_from_status(status(), cfg)
     assert row.name == "ubuntu.iso"
-    assert row.category.name == "iso"
+    assert row.category.name == "apps"
 
 
 def test_row_from_status_eta_from_speed(cfg):

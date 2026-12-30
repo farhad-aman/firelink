@@ -45,8 +45,7 @@ def env(tmp_path, monkeypatch):
     state.mkdir()
     downloads = tmp_path / "downloads"
     base = config.defaults()
-    cats = dict(base.categories)
-    cats["iso"] = config.Category("iso", downloads / "ISO", ("iso",), "💿", "#4aa3ff")
+    cats = {"iso": config.Category("iso", downloads / "ISO", ("iso",), "💿", "#4aa3ff")}
     general = config.replace(base.general, default_dir=downloads / "other", idle_timeout=2)
     cfg = config.Config(general, base.limits, cats, {})
 

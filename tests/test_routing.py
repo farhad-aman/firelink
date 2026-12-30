@@ -30,13 +30,13 @@ def test_filename_from_url(url, expected):
 @pytest.mark.parametrize(
     "name,category",
     [
-        ("ubuntu.iso", "iso"),
+        ("ubuntu.iso", "apps"),
+        ("installer.dmg", "apps"),
         ("show.mkv", "video"),
         ("SHOW.MKV", "video"),
         ("song.flac", "audio"),
         ("paper.pdf", "docs"),
         ("tool.pkg", "apps"),
-        ("model.safetensors", "models"),
         ("data.tar.gz", "archive"),
     ],
 )
@@ -50,6 +50,9 @@ def test_unknown_extension_falls_back(cfg):
     r = routing.resolve("https://e.com/thing.qqq", "thing.qqq", cfg)
     assert r.category.name == "other"
     assert r.path == cfg.general.default_dir
+    safetensors = routing.resolve("https://e.com/model.safetensors", "model.safetensors", cfg)
+    assert safetensors.category.name == "other"
+    assert safetensors.path == cfg.general.default_dir
 
 
 def test_no_extension_falls_back(cfg):
@@ -63,28 +66,33 @@ def test_empty_filename_falls_back(cfg):
 
 
 def test_domain_exact_match_beats_extension(cfg):
-    r = routing.resolve("https://huggingface.co/x/model.zip", "model.zip", cfg)
-    assert r.category.name == "models"
+    custom = config.replace(cfg, domains={"huggingface.co": "apps"})
+    r = routing.resolve("https://huggingface.co/x/model.zip", "model.zip", custom)
+    assert r.category.name == "apps"
 
 
 def test_domain_wildcard_matches_subdomain(cfg):
-    r = routing.resolve("https://api.github.com/x/thing.zip", "thing.zip", cfg)
-    assert r.category.name == "code"
+    custom = config.replace(cfg, domains={"*.github.com": "docs"})
+    r = routing.resolve("https://api.github.com/x/thing.zip", "thing.zip", custom)
+    assert r.category.name == "docs"
 
 
 def test_domain_wildcard_does_not_match_apex(cfg):
-    r = routing.resolve("https://github.com/x/thing.zip", "thing.zip", cfg)
+    custom = config.replace(cfg, domains={"*.github.com": "docs"})
+    r = routing.resolve("https://github.com/x/thing.zip", "thing.zip", custom)
     assert r.category.name == "archive"
 
 
 def test_domain_match_is_case_insensitive(cfg):
-    r = routing.resolve("https://HuggingFace.CO/x/f.zip", "f.zip", cfg)
-    assert r.category.name == "models"
+    custom = config.replace(cfg, domains={"huggingface.co": "apps"})
+    r = routing.resolve("https://HuggingFace.CO/x/f.zip", "f.zip", custom)
+    assert r.category.name == "apps"
 
 
 def test_domain_match_ignores_port(cfg):
-    r = routing.resolve("https://huggingface.co:8443/x/f.zip", "f.zip", cfg)
-    assert r.category.name == "models"
+    custom = config.replace(cfg, domains={"huggingface.co": "apps"})
+    r = routing.resolve("https://huggingface.co:8443/x/f.zip", "f.zip", custom)
+    assert r.category.name == "apps"
 
 
 def test_domain_pointing_at_unknown_category_falls_back(cfg):

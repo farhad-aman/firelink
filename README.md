@@ -567,8 +567,9 @@ apex — list both keys to match both:
 "*.github.com"   = "code"
 ```
 
-Built-in categories: video 🎬, iso 💿, archive 📦, audio 🎵, docs 📄, apps ⚙️,
-models 🧠, code 💻.
+Built-in categories: video 🎬 (`~/Downloads/Videos`), audio 🎵 (`~/Downloads/Music`),
+docs 📄 (`~/Downloads/Documents`), archive 📦 (`~/Downloads/Archives`), apps ⚙️
+(`~/Downloads/Apps`). Everything else lands in `~/Downloads`.
 
 ## Files
 
