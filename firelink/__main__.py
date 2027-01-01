@@ -129,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
 
-def _run_yt_command(command: str, job_id: str, state: Path) -> int:
+def _run_yt_command(command: str, job_id: str, state: Path, cap: int = 0) -> int:
     from . import ytjob, ytqueue
 
     if not ytjob.valid_id(job_id):
@@ -152,7 +152,7 @@ def _run_yt_command(command: str, job_id: str, state: Path) -> int:
         ytjob.pause(yard, job)
         return 0
     if command == "resume":
-        ytqueue.resume(job, state)
+        ytqueue.resume(job, state, cap=cap)
         return 0
     print(f"firelink: unknown command for media job: {command}", file=sys.stderr)
     return 1
@@ -267,7 +267,7 @@ def _run(args: list[str]) -> int:
             print("firelink: rm needs a gid", file=sys.stderr)
             return 1
         if command in ("pause", "resume", "rm") and len(args) > 1 and args[1].startswith("yt-"):
-            return _run_yt_command(command, args[1], config.STATE_DIR)
+            return _run_yt_command(command, args[1], config.STATE_DIR, cap=cfg.general.max_concurrent)
         client = daemon.connect_if_running(config.STATE_DIR)
         if command == "ls":
             query = " ".join(a for a in args[1:] if not a.startswith("-"))

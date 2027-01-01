@@ -540,7 +540,7 @@ async def test_retrying_a_youtube_row_respawns_its_job(cfg, tmp_path, monkeypatc
 
     monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
     spawned = []
-    monkeypatch.setattr(app_module.ytflow, "spawn", lambda job, state=None: spawned.append(job))
+    monkeypatch.setattr(app_module.ytflow, "spawn", lambda job, state=None, cap=0: spawned.append(job))
 
     job = ytjob.new_job("https://youtu.be/abc", tmp_path / "out", DEFAULTS)
     job.update(status="error", error="Connection refused", done=99)
@@ -642,7 +642,7 @@ def plant_job(tmp_path, monkeypatch, status="active", **over):
 
     monkeypatch.setattr(app_module, "STATE_DIR", tmp_path)
     spawned = []
-    monkeypatch.setattr(app_module.ytflow, "spawn", lambda job, state=None: spawned.append(job))
+    monkeypatch.setattr(app_module.ytflow, "spawn", lambda job, state=None, cap=0: spawned.append(job))
 
     job = ytjob.new_job("https://youtu.be/abc", tmp_path / "out", DEFAULTS)
     job.update(status=status, **over)

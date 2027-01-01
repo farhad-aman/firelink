@@ -47,6 +47,7 @@ class Row:
     proxied: bool = False
     started: int = 0
     history: list[int] = field(default_factory=list)
+    note: str = ""
 
     @property
     def pct(self) -> float:
@@ -101,12 +102,22 @@ def row_from_status(item: dict, cfg: Config, proxied: bool = False, started: int
 
 
 YT_PREFIX = "yt-"
-YT_STATUS = {"queued": "waiting", "active": "active", "burning": "active"}
+DRAFT_PREFIX = "draft-"
+YT_STATUS = {
+    "resolving": "resolving",
+    "queued": "waiting",
+    "active": "active",
+    "burning": "active",
+}
 
 
 def is_youtube_row(row: Row) -> bool:
     """yt-dlp jobs share the table with aria2 downloads but none of its RPC."""
     return row.gid.startswith(YT_PREFIX)
+
+
+def is_draft_row(row: Row) -> bool:
+    return row.gid.startswith(DRAFT_PREFIX)
 
 
 def row_from_job(job: dict, cfg: Config) -> Row:
@@ -209,6 +220,9 @@ def _state_cell(row: Row, theme: Theme, frame: int, max_width: int = 0) -> str:
         )
     if row.status == "paused":
         return _paint(f'{glyph("⏸", theme.icons)}  paused', theme.warn, theme)
+    if row.status == "resolving":
+        label = row.note or "resolving…"
+        return _paint(f"{SPINNER[frame % len(SPINNER)]}  {escape(label)}", theme.accent, theme)
     if row.status in ("waiting", "queued"):
         return _paint(f"{SPINNER[frame % len(SPINNER)]}  queued", theme.dim, theme)
     if row.status == "complete":
@@ -405,7 +419,10 @@ class DownloadTable(Static):
     def animate(self) -> None:
         if not self.display or not self.rows or len(self.rows) > ANIMATED_ROWS:
             return
-        if not any(getattr(row, "status", "waiting") in ("waiting", "queued") for row in self.rows):
+        if not any(
+            getattr(row, "status", "waiting") in ("waiting", "queued", "resolving")
+            for row in self.rows
+        ):
             return
         self.refresh_view()
 

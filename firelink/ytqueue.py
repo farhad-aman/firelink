@@ -161,10 +161,15 @@ def start(job: dict, state: Path | None = None, cap: int = 0) -> bool:
     return True
 
 
-def resume(job: dict, state: Path | None = None) -> None:
+def resume(job: dict, state: Path | None = None, cap: int = 0) -> bool:
     """Pick a paused job back up without discarding its fragments."""
+    from .config import STATE_DIR
+
+    where = state or STATE_DIR
+    if not ytjob.running(job.get("supervisor", 0)) and not ytjob.running(job.get("pid", 0)):
+        release(where / "yt", job["id"])
     job.update(status="queued", speed=0, error="")
-    start(job, state)
+    return start(job, state, cap=cap)
 
 
 def launch(job: dict, state: Path, cap: int) -> bool:

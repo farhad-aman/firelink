@@ -3,7 +3,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 
 from textual.app import App, ComposeResult
@@ -63,7 +63,7 @@ from .searchbar import (
     empty_note,
 )
 from .status import StatusBar, stats_from
-from .table import DownloadTable, is_youtube_row, row_from_job, row_from_status
+from .table import DownloadTable, Row, is_draft_row, is_youtube_row, row_from_job, row_from_status
 
 SETTLED = ("removed", "error", "complete")
 SETTLE_TIMEOUT = 5.0
@@ -182,6 +182,7 @@ class FirelinkApp(App):
         self._refresh_lock = asyncio.Lock()
         self._started_cache: tuple[tuple[int, int], dict[str, int]] | None = None
         self._yt_cache: dict[str, tuple[int, int, dict]] = {}
+        self._drafts: dict[str, Row] = {}
 
     def get_css_variables(self) -> dict[str, str]:
         """Textual's stock palette is blue and orange, which is why the modals
@@ -310,6 +311,8 @@ class FirelinkApp(App):
                 )
             except (Aria2Error, Aria2Unreachable) as exc:
                 self.notify(f"saved, but the daemon did not take it: {exc}", severity="warning")
+            if self.fills_queue:
+                self._schedule_fill()
 
     def _proxy_flags(self, items: list[dict]) -> None:
         """A download's options never change under us, so each gid is asked
@@ -493,6 +496,62 @@ class FirelinkApp(App):
         limit_label = f"cap {rate}" if rate not in ("", "0") else ""
         return items, stat, jobs, queued_at, aria2_kind, aria2_error, limit_label
 
+    def add_draft(
+        self,
+        draft_id: str,
+        *,
+        name: str,
+        url: str,
+        category: config.Category,
+        proxied: bool = False,
+        note: str = "resolving…",
+    ) -> None:
+        self._drafts[draft_id] = Row(
+            gid=draft_id,
+            name=name,
+            status="resolving",
+            total=0,
+            done=0,
+            speed=0,
+            eta=-1,
+            category=category,
+            path=Path(""),
+            conns=0,
+            error="",
+            url=url,
+            proxied=proxied,
+            started=int(time.time()),
+            note=note,
+        )
+        self._paint_drafts()
+
+    def update_draft(
+        self, draft_id: str, *, name: str | None = None, note: str | None = None
+    ) -> None:
+        draft = self._drafts.get(draft_id)
+        if draft is None:
+            return
+        if name is not None:
+            draft.name = name
+        if note is not None:
+            draft.note = note
+        self._paint_drafts()
+
+    def remove_draft(self, draft_id: str) -> None:
+        if self._drafts.pop(draft_id, None) is not None:
+            self._paint_drafts()
+
+    def _paint_drafts(self) -> None:
+        if not self.is_mounted:
+            return
+        base = [row for row in self.rows_raw if not is_draft_row(row)]
+        drafts = [dataclass_replace(d, history=list(d.history)) for d in self._drafts.values()]
+        combined = base + drafts
+        self.search_total = len(combined)
+        self.rows_raw = search.keep(combined, self.search_query, lambda row: row.name)
+        self.table.set_rows(sort.apply_rows(self.rows_raw, self.order))
+        self.call_after_refresh(self._tick_refresh)
+
     async def refresh_data(self) -> None:
         async with self._refresh_lock:
             (
@@ -514,6 +573,7 @@ class FirelinkApp(App):
                 for item in items
             ]
             rows += [row_from_job(job, self.cfg) for job in jobs]
+            rows += [dataclass_replace(draft, history=list(draft.history)) for draft in self._drafts.values()]
             self.search_total = len(rows)
             # Before set_rows, which is what draws the placeholder. Setting it after
             # leaves the message a frame behind the query it is describing.
@@ -538,7 +598,7 @@ class FirelinkApp(App):
             self.disconnected = False
             elapsed = int(time.monotonic() - self.started)
             self.status.update_stats(
-                stats_from(stat, elapsed, jobs, items),
+                stats_from(stat, elapsed, jobs, items, drafts=len(self._drafts)),
                 self.sort_badge(),
                 limit_label,
                 tab="completed" if self.showing_completed else "active",
@@ -679,7 +739,9 @@ class FirelinkApp(App):
             return
         limit_text = ""
         extra_fields: list[tuple[str, str]] = []
-        if is_youtube_row(row):
+        if is_draft_row(row):
+            limit_text = ""
+        elif is_youtube_row(row):
             job = self._job_for(row)
             if job:
                 choices = job.get("choices") or {}
@@ -772,6 +834,10 @@ class FirelinkApp(App):
             return
         if len(targets) == 1:
             row = targets[0]
+            if is_draft_row(row) or row.status == "resolving":
+                self.notify("still resolving…")
+                self.table.clear_marks()
+                return
             if row.status == "error":
                 self.notify("failed download — press r to retry")
                 self.table.clear_marks()
@@ -807,6 +873,8 @@ class FirelinkApp(App):
         resume = any(row.status == "paused" for row in targets)
         refused = 0
         for row in targets:
+            if is_draft_row(row) or row.status == "resolving":
+                continue
             if is_youtube_row(row):
                 if resume and row.status == "paused":
                     self._resume_youtube(row)
@@ -836,7 +904,7 @@ class FirelinkApp(App):
             return
         refused = 0
         for row in self.table.rows:
-            if row.status == "error":
+            if is_draft_row(row) or row.status == "resolving" or row.status == "error":
                 continue
             if is_youtube_row(row):
                 self._pause_youtube(row)
@@ -856,7 +924,7 @@ class FirelinkApp(App):
             return
         refused = 0
         for row in self.table.rows:
-            if row.status == "error":
+            if is_draft_row(row) or row.status == "resolving" or row.status == "error":
                 continue
             if is_youtube_row(row):
                 if row.status == "paused":
@@ -899,7 +967,7 @@ class FirelinkApp(App):
     def _resume_youtube(self, row) -> None:
         job = self._job_for(row)
         if job is not None:
-            ytflow.resume(job, STATE_DIR)
+            ytflow.resume(job, STATE_DIR, cap=self.cfg.general.max_concurrent)
 
     def action_move_down(self) -> None:
         if self.showing_completed:
@@ -914,6 +982,9 @@ class FirelinkApp(App):
     def _reorder(self, offset: int) -> None:
         row = self._selected()
         if row is None:
+            return
+        if is_draft_row(row) or row.status == "resolving":
+            self.notify("still resolving…")
             return
         if is_youtube_row(row):
             self.notify("media downloads start at once — there is no queue to move in")
@@ -1077,7 +1148,9 @@ class FirelinkApp(App):
             if not quiet:
                 self.notify(f"{row.name}: job record is gone", severity="warning")
             return False
-        ytflow.spawn(job, STATE_DIR)
+        if not ytjob.running(job.get("supervisor", 0)):
+            ytqueue.release(STATE_DIR / "yt", job["id"])
+        ytflow.spawn(job, STATE_DIR, self.cfg.general.max_concurrent)
         if not quiet:
             self.notify(f"retrying {Path(job['url']).name or job['url']}")
         return True
@@ -1351,7 +1424,8 @@ class FirelinkApp(App):
             [
                 job
                 for job in jobs
-                if job.get("status") in ("queued", "active", "burning", "paused", "error")
+                if job.get("status")
+                in ("resolving", "queued", "active", "burning", "paused", "error")
             ]
         )
 
@@ -1363,6 +1437,9 @@ class FirelinkApp(App):
             return
         row = self._selected()
         if row is None:
+            return
+        if is_draft_row(row):
+            self.notify("speed limits reach aria2 only")
             return
         if is_youtube_row(row):
             self.notify("speed limits reach aria2 only — a yt-dlp job has none to change")
@@ -1398,25 +1475,31 @@ class FirelinkApp(App):
                 self.deleting.delete_record(record, self._reload_completed)
             return
         if self.table.selected_gids:
-            rows = self._action_rows()
-            if rows:
-                has_file = any(bool(r.path.name) and r.path.exists() for r in rows)
-                label = (
-                    rows[0].name or rows[0].gid
-                    if len(rows) == 1
-                    else f"{len(rows)} downloads"
-                )
-
-                def chosen(choice: str | None) -> None:
-                    if choice is None:
-                        return
-                    self.deleting.delete_rows(rows, choice)
-                    self.table.clear_marks()
-
-                self.push_screen(DeleteModal(label, has_file), chosen)
+            rows = [r for r in self._action_rows() if not is_draft_row(r)]
+            if not rows:
+                self.notify("still fetching — wait a moment")
+                self.table.clear_marks()
                 return
+            has_file = any(bool(r.path.name) and r.path.exists() for r in rows)
+            label = (
+                rows[0].name or rows[0].gid
+                if len(rows) == 1
+                else f"{len(rows)} downloads"
+            )
+
+            def chosen(choice: str | None) -> None:
+                if choice is None:
+                    return
+                self.deleting.delete_rows(rows, choice)
+                self.table.clear_marks()
+
+            self.push_screen(DeleteModal(label, has_file), chosen)
+            return
         row = self._selected()
         if row is not None:
+            if is_draft_row(row):
+                self.notify("still fetching — wait a moment")
+                return
             self.deleting.delete_row(row)
 
 

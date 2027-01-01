@@ -21,9 +21,10 @@ def stats_from(
     elapsed: int,
     yt_jobs: list[dict] | tuple = (),
     items: list[dict] | tuple = (),
+    drafts: int = 0,
 ) -> Stats:
     yt_active = [j for j in yt_jobs if j.get("status") in ("active", "burning")]
-    yt_waiting = sum(1 for j in yt_jobs if j.get("status") == "queued")
+    yt_waiting = sum(1 for j in yt_jobs if j.get("status") in ("queued", "resolving"))
     yt_paused = sum(1 for j in yt_jobs if j.get("status") == "paused")
     yt_speed = sum(int(j.get("speed", 0) or 0) for j in yt_active)
     paused_aria2 = sum(1 for item in items if item.get("status") == "paused")
@@ -33,7 +34,7 @@ def stats_from(
     return Stats(
         speed=speed,
         active=active,
-        waiting=waiting_aria2 + yt_waiting,
+        waiting=waiting_aria2 + yt_waiting + drafts,
         done=int(global_stat.get("numStopped", 0) or 0),
         elapsed=elapsed,
         paused=paused_aria2 + yt_paused,

@@ -61,6 +61,8 @@ class Deleting:
         ytjob.delete(self.jobs, row.gid)
         if choice == DISK and has_file:
             unlink_download(row.path)
+        if getattr(self.host, "fills_queue", False) and hasattr(self.host, "_schedule_fill"):
+            self.host._schedule_fill()
 
     def _remove_active_now(self, row, choice: str) -> bool:
         try:

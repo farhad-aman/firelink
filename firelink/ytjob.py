@@ -454,7 +454,7 @@ def running(pid: int) -> bool:
     return True
 
 
-UNFINISHED = ("queued", "active", "burning")
+UNFINISHED = ("resolving", "queued", "active", "burning")
 KEEP_FINISHED = 3600
 
 
@@ -483,6 +483,15 @@ def orphaned(job: dict, held) -> bool:
 
 
 def reap(directory: Path, job: dict, held=None) -> dict:
+    if (
+        job.get("status") == "resolving"
+        and not job.get("supervisor", 0)
+        and job.get("resolver", 0)
+        and not running(job["resolver"])
+    ):
+        (directory / f"{job['id']}.json").unlink(missing_ok=True)
+        job["status"] = "cancelled"
+        return job
     if held is None:
         from . import ytqueue
 

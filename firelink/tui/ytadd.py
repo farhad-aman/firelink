@@ -1,4 +1,6 @@
 import asyncio
+import os
+import secrets
 from pathlib import Path
 
 from .. import (
@@ -78,6 +80,18 @@ class YouTubeAdder:
         if self._progress is not None:
             self._progress(message)
 
+    def _refresh_host(self) -> None:
+        if hasattr(self.host, "call_after_refresh") and hasattr(self.host, "_tick_refresh"):
+            self.host.call_after_refresh(self.host._tick_refresh)
+
+    def _add_draft(self, draft_id: str, **kwargs) -> None:
+        if hasattr(self.host, "add_draft"):
+            self.host.add_draft(draft_id, **kwargs)
+
+    def _remove_draft(self, draft_id: str) -> None:
+        if hasattr(self.host, "remove_draft"):
+            self.host.remove_draft(draft_id)
+
     def start(self, finished=None) -> None:
         self._finished = finished
         if not ytjob.ffmpeg_available():
@@ -117,6 +131,15 @@ class YouTubeAdder:
         that turns out to hold one item was never a collection.
         """
         self._report("fetching playlist…")
+        draft_id = f"draft-yt-{secrets.token_hex(4)}"
+        self._add_draft(
+            draft_id,
+            name=label_for(url),
+            url=url,
+            category=self.cfg.categories.get("video") or routing.OTHER,
+            proxied=bool(self._proxy_for(url)),
+            note="fetching…",
+        )
         try:
             listing = await asyncio.to_thread(
                 playlist.expand,
@@ -133,6 +156,8 @@ class YouTubeAdder:
             self.failed = f"{url}: {exc}"
             self._done()
             return
+        finally:
+            self._remove_draft(draft_id)
         self._report("")
         entries = listing.entries
         if len(entries) == 1:
@@ -241,7 +266,7 @@ class YouTubeAdder:
         video in turn would hold a long playlist at the starting line for
         minutes before anything downloaded.
         """
-        cap = self.cfg.general.max_concurrent if self.shared else 0
+        cap = self.cfg.general.max_concurrent
         full = False
         for i in range(index, len(self.urls)):
             url = self.urls[i]
@@ -254,6 +279,7 @@ class YouTubeAdder:
                 if cap and started is False:
                     full = True
             self.queued.append(job)
+        self._refresh_host()
         self._done()
 
     def _job_for(self, url: str, where):
@@ -319,18 +345,33 @@ class YouTubeAdder:
         resolution shares a URL but is not the download already on disk.
         """
         self._report("probing video info…")
+        yard = self.state / "yt"
+        job["status"] = "resolving"
+        job["resolver"] = os.getpid()
+        ytjob.save(yard, job)
+        self._refresh_host()
         try:
             title, filename, total = await asyncio.to_thread(
                 ytrun.probe, job, self.cfg.probe_timeout
             )
         except ytrun.ProbeFailed as exc:
             self._report("")
+            if not (yard / f"{job['id']}.json").exists():
+                self.skipped.append(job)
+                self._ask_options(index + 1)
+                return
             self._ask_blind(index, job, str(exc))
             return
         self._report("")
+        if not (yard / f"{job['id']}.json").exists():
+            self.skipped.append(job)
+            self._ask_options(index + 1)
+            return
         job["title"] = title
         job["total"] = total
         job["probed"] = True
+        ytjob.update(yard, job["id"], {"title": title, "total": total, "probed": True})
+        self._refresh_host()
         target = Path(filename) if filename else None
         collision = duplicates.detect_target(target) if target else None
         if collision is None:
@@ -339,6 +380,8 @@ class YouTubeAdder:
 
         def decided(choice: str | None) -> None:
             if choice is None or choice == duplicates.SKIP:
+                ytjob.delete(yard, job["id"])
+                self._refresh_host()
                 self.skipped.append(job)
                 self._ask_options(index + 1)
                 return
@@ -362,6 +405,8 @@ class YouTubeAdder:
             if go:
                 self._queue(index, job)
                 return
+            ytjob.delete(self.state / "yt", job["id"])
+            self._refresh_host()
             self.skipped.append(job)
             self._ask_options(index + 1)
 
@@ -375,8 +420,12 @@ class YouTubeAdder:
         )
 
     def _queue(self, index: int, job: dict) -> None:
-        # A collection is the reason this cap exists: accepting one used to
-        # start every video at the same moment.
-        self._spawn(job, self.state, self.cfg.general.max_concurrent if self.shared else 0)
+        job["status"] = "queued"
+        job["resolver"] = 0
+        yard = self.state / "yt"
+        if (yard / f"{job['id']}.json").exists():
+            ytjob.save(yard, job)
+        self._spawn(job, self.state, self.cfg.general.max_concurrent)
+        self._refresh_host()
         self.queued.append(job)
         self._ask_options(index + 1)

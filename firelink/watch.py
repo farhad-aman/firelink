@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import time
@@ -131,6 +132,8 @@ def catch_youtube(
         return False
 
     category = cfg.categories.get("video") or routing.OTHER
+    where = state or STATE_DIR
+    yard = where / "yt"
     job = ytjob.new_job(
         url,
         target_dir,
@@ -139,23 +142,40 @@ def catch_youtube(
         youtube.cookies_for(url, cfg.cookies_from),
         headers=headers,
     )
+    job["status"] = "resolving"
+    job["resolver"] = os.getpid()
+    ytjob.save(yard, job)
     site = "YouTube" if youtube.is_youtube(url) else (urlparse(url).hostname or "site")
     print(f"  {_g('⏳', cfg)} asking {site} about  {url}")
     try:
-        title, filename, total = ytrun._call_probe(job, cfg.probe_timeout, cfg)
-    except ytrun.ProbeFailed as exc:
-        # Queuing blind would let yt-dlp find the file already there and do
-        # nothing, which is exactly the silence this check exists to remove.
-        print(f"  {_g('⏭', cfg)}  skipped  {url}  — {exc}; `firelink <url>` to choose")
-        return False
-    target = Path(filename) if filename else None
-    if target is not None and duplicates.detect_target(target) is not None:
-        print(f"  {_g('⏭', cfg)}  skipped  {target.name}  — already there; `firelink <url>` to choose")
-        return False
+        try:
+            title, filename, total = ytrun._call_probe(job, cfg.probe_timeout, cfg)
+        except ytrun.ProbeFailed as exc:
+            # Queuing blind would let yt-dlp find the file already there and do
+            # nothing, which is exactly the silence this check exists to remove.
+            ytjob.delete(yard, job["id"])
+            print(f"  {_g('⏭', cfg)}  skipped  {url}  — {exc}; `firelink <url>` to choose")
+            return False
+        if not (yard / f"{job['id']}.json").exists():
+            print(f"  {_g('⏭', cfg)}  skipped  {url}  — cancelled")
+            return False
+        target = Path(filename) if filename else None
+        if target is not None and duplicates.detect_target(target) is not None:
+            ytjob.delete(yard, job["id"])
+            print(
+                f"  {_g('⏭', cfg)}  skipped  {target.name}  — already there; `firelink <url>` to choose"
+            )
+            return False
+    except BaseException:
+        ytjob.delete(yard, job["id"])
+        raise
 
     job["title"] = title
     job["total"] = total
     job["probed"] = True
+    job["status"] = "queued"
+    job["resolver"] = 0
+    ytjob.save(yard, job)
     # Under the cap, like anything else queued in bulk: copying ten links used
     # to start ten supervisors at once, each pulling a video at full speed.
     started = ytqueue.start(job, state=state, cap=cfg.general.max_concurrent)

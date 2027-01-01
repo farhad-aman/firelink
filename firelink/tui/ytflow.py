@@ -19,8 +19,12 @@ def spawn(job: dict, state: Path | None = None, cap: int = 0) -> bool:
     return ytqueue.start(job, state=state, cap=cap)
 
 
-def resume(job: dict, state: Path | None = None) -> None:
+def resume(job: dict, state: Path | None = None, cap: int = 0) -> bool:
     """Pick a paused job back up. Fragments live in the scratch directory, which
     a pause leaves alone, so yt-dlp continues rather than starting over."""
+    from .. import ytjob
+
+    if not ytjob.running(job.get("supervisor", 0)) and not ytjob.running(job.get("pid", 0)):
+        ytqueue.release(jobs_dir(state), job["id"])
     job.update(status="queued", speed=0, error="")
-    spawn(job, state)
+    return spawn(job, state, cap)

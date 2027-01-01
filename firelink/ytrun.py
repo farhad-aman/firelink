@@ -356,11 +356,15 @@ def _call_probe(job: dict, timeout: float, cfg):
 def _run(state: Path, job: dict, cfg) -> int:
     # Before the probe, which can hold this job at "queued" for minutes: until
     # there is a pid to check, a dead job is indistinguishable from a slow one.
-    _update(state, job, supervisor=os.getpid())
+    needs_probe = not (job.get("probed") or (job.get("title") and job.get("total")))
+    initial: dict[str, object] = {"supervisor": os.getpid()}
+    if needs_probe:
+        initial["status"] = "resolving"
+    _update(state, job, keep_status=STAND_DOWN, **initial)
     directory = Path(job["dir"])
     directory.mkdir(parents=True, exist_ok=True)
 
-    if not (job.get("probed") or (job.get("title") and job.get("total"))):
+    if needs_probe:
         try:
             title, _filename, total = _call_probe(job, cfg.probe_timeout, cfg)
         except ProbeFailed:

@@ -289,7 +289,9 @@ def _yt_ls_rows(state: Path, query: str) -> list[dict]:
     held = set(ytqueue.claims(yard))
     jobs = [ytjob.reap(yard, job, held) for job in ytjob.list_jobs(yard)]
     visible = [
-        job for job in jobs if job.get("status") in ("queued", "active", "burning", "paused", "error")
+        job
+        for job in jobs
+        if job.get("status") in ("resolving", "queued", "active", "burning", "paused", "error")
     ]
     return search.keep(visible, query, lambda j: Path(j.get("file") or "").name or j.get("title") or j.get("url", ""))
 

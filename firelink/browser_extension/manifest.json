@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "firelink",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "description": "Send links to firelink, the terminal download manager.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzi9PnMKOyyPHLSp6ySJTJvhkIuwePhv5LG1QWpgyKgUiTPwzzNgNsYXnM3FG5OxJY1Gh+y2Ge8KWR/v3OF5uTOMrhT4OSPuFtKSBZ7IjcFnH1Kd0jaI3mTXWkICNuEMR2R/v/6tOWZcSHjxI5mNrpGs7/8yNfEfv7Xm7hB0CjMQNB20ehGN5Z0k2mLKgbb4gqbpNfTqJ5YjdTYoC2LyRNNwM/In4oWldGxaA5qT0BjlGvkOzo7xpkiAzytX6AJ9flxhl4i3nxB8q9a0qGg2WfwaDYnMo9NGIqL8rPXlLnYfwfajOMbhTNlfuUR1rOOWY14kBqe8MtZzcyblTgTGURQIDAQAB",
   "browser_specific_settings": {
